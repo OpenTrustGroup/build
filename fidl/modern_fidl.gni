@@ -1,0 +1,192 @@
+# Copyright 2026 Open Trust Group. All rights reserved.
+#
+# Build-time modern FIDL Rust bindings, replacing the checked-in snapshots under
+# //build/fidl/modern_fidl_tools/generated. Structure and the public interface
+# (sources, public_deps, name) and target naming (":${name}-rustc", crate
+# "fidl_<library>") mirror upstream //build/fidl/fidl.gni +
+# //build/rust/fidl_rust.gni + //build/rust/fidl_rust_library.gni.
+#
+# 2018 adaptations (documented gaps): the modern fidlc/fidlgen_rust host tools
+# are vendored prebuilts under //buildtools/linux-x64/fidl-modern (the 2018 in-
+# tree fidlc cannot parse modern .fidl); the generated bindings link the ported
+# real FIDL runtime at //garnet/lib/rust/crates/fidl (with shim zircon, bitflags,
+# and zerocopy crates for the remaining gaps); and, being Rust-only, the IR is
+# generated in the same toolchain as the bindings rather than split across the
+# fidl/rust toolchains.
+
+import("//build/rust/rustc_library.gni")
+
+_fidl_modern_dir = "//buildtools/linux-x64/fidl-modern"
+
+# fidlgen_rust is built from imported F6 source with the go-modern toolchain
+# (//garnet/tools/fidlgen_rust); only fidlc stays a vendored prebuilt.
+_fidlgen_rust_label = "//garnet/tools/fidlgen_rust:fidlgen_rust($host_toolchain)"
+_fidlgen_rust_bin =
+    get_label_info(_fidlgen_rust_label, "root_out_dir") + "/fidlgen_rust"
+
+template("modern_fidl") {
+  assert(defined(invoker.sources), "modern_fidl() requires sources")
+
+  library_name = target_name
+  if (defined(invoker.name)) {
+    library_name = invoker.name
+  }
+  # The 2018 gn predates string_replace(); compute "fidl_<underscored>" via a
+  # tiny exec_script helper instead.
+  crate_name =
+      exec_script("//build/fidl/modern_fidl_crate_name.py",
+                  [ library_name ],
+                  "trim string")
+
+  _gen_dir = target_gen_dir
+  response_file = "$_gen_dir/$target_name.modern.args"
+  libraries_file = "$_gen_dir/$target_name.modern.libraries"
+  json_ir = "$_gen_dir/$target_name.fidl.json"
+  depfile_path = "$_gen_dir/$target_name.modern.d"
+  rs_file = "$_gen_dir/$target_name/$crate_name.rs"
+
+  fidl_deps = []
+  if (defined(invoker.public_deps)) {
+    fidl_deps = invoker.public_deps
+  }
+
+  # 1) Build the fidlc response file + transitive .libraries file.
+  response_target = "${target_name}_modern_response_file"
+  action(response_target) {
+    forward_variables_from(invoker, [ "testonly" ])
+    visibility = [ ":*" ]
+    script = "//build/fidl/gen_modern_fidl_response_file.py"
+    outputs = [
+      response_file,
+      libraries_file,
+    ]
+    args = [
+             "--out-response-file",
+             rebase_path(response_file, root_build_dir),
+             "--out-libraries",
+             rebase_path(libraries_file, root_build_dir),
+             "--json",
+             rebase_path(json_ir, root_build_dir),
+             "--name",
+             library_name,
+             "--depfile",
+             rebase_path(depfile_path, root_build_dir),
+             "--sources",
+           ] + rebase_path(invoker.sources, root_build_dir)
+
+    deps = []
+    if (fidl_deps != []) {
+      dep_libraries = []
+      foreach(dep, fidl_deps) {
+        dep_label = get_label_info(dep, "label_no_toolchain")
+        dep_gen_dir = get_label_info(dep, "target_gen_dir")
+        dep_name = get_label_info(dep, "name")
+        dep_libraries += [ "$dep_gen_dir/$dep_name.modern.libraries" ]
+        deps += [ "${dep_label}_modern_response_file" ]
+      }
+      inputs = dep_libraries
+      args += [ "--dep-libraries" ] + rebase_path(dep_libraries, root_build_dir)
+    }
+  }
+
+  # 2) Run modern fidlc to produce the JSON IR.
+  compile_target = "${target_name}_modern_compile"
+  action(compile_target) {
+    forward_variables_from(invoker, [ "testonly" ])
+    visibility = [ ":*" ]
+    script = "//build/fidl/run_modern_fidl_tool.py"
+    depfile = depfile_path
+    inputs = [
+               response_file,
+               "$_fidl_modern_dir/fidlc",
+             ] + invoker.sources
+    outputs = [ json_ir ]
+    args = [
+      "--tool",
+      rebase_path("$_fidl_modern_dir/fidlc", root_build_dir),
+      "--",
+      "@" + rebase_path(response_file, root_build_dir),
+    ]
+    deps = [ ":$response_target" ]
+  }
+
+  # 3) Run modern fidlgen_rust to produce the .rs bindings.
+  generate_target = "${target_name}_modern_rust_generate"
+  action(generate_target) {
+    forward_variables_from(invoker, [ "testonly" ])
+    visibility = [ ":*" ]
+    script = "//build/fidl/run_modern_fidl_tool.py"
+    inputs = [
+      json_ir,
+      _fidlgen_rust_bin,
+    ]
+    outputs = [ rs_file ]
+
+    # Emit raw fidlgen_rust output (no --rustfmt) to byte-match the committed
+    # //build/fidl/modern_fidl_tools/generated snapshots this replaces.
+    args = [
+      "--tool",
+      rebase_path(_fidlgen_rust_bin, root_build_dir),
+      "--",
+      "--json",
+      rebase_path(json_ir, root_build_dir),
+      "--output-filename",
+      rebase_path(rs_file, root_build_dir),
+    ]
+    deps = [
+      ":$compile_target",
+      _fidlgen_rust_label,
+    ]
+  }
+
+  # 4) Compile the generated bindings into the "fidl_<library>" rlib. Native
+  # rustc derives the --extern crate name from the crate name, so the rlib
+  # target is named after the crate (which also matches the existing
+  # modern_fidl_tools convention that consumers already reference).
+  rustc_library(crate_name) {
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    name = crate_name
+    edition = "2018"
+    source_root = rs_file
+    sources = [ rs_file ]
+    deps = [
+      "//garnet/lib/rust/crates/fidl",
+      "//garnet/lib/rust/crates/shim/zircon/fuchsia_zircon",
+      "//garnet/lib/rust/crates/shim/zircon/fuchsia_zircon_status",
+      "//garnet/lib/rust/crates/shim/bitflags:bitflags",
+      "//garnet/lib/rust/crates/shim/zerocopy",
+      "//third_party/rust_crates:futures",
+
+      # The fidl runtime's fidl_struct_copy!/bitflags! macros expand to
+      # ::static_assertions paths, so every generated binding needs the crate in
+      # scope even though the .rs never names it (matching the former snapshots'
+      # common deps).
+      "//third_party/rust_crates:static_assertions",
+    ]
+    foreach(dep, fidl_deps) {
+      # The zx library is a fidlc-only dependency: fidlgen_rust maps zx types to
+      # the fuchsia_zircon crate (already a base dep), so it contributes no
+      # fidl_zx rlib. It still participates in the fidlc .libraries threading
+      # above.
+      if (get_label_info(dep, "name") != "zx") {
+        dep_dir = get_label_info(dep, "dir")
+        dep_crate = exec_script("//build/fidl/modern_fidl_crate_name.py",
+                                [ get_label_info(dep, "name") ],
+                                "trim string")
+        deps += [ "$dep_dir:$dep_crate" ]
+      }
+    }
+    non_rust_deps = [ ":$generate_target" ]
+  }
+
+  # Anchor group named after the FIDL library, so public_deps can reference the
+  # upstream-style bare library name (":fuchsia.io"); it forwards to the rlib.
+  group(target_name) {
+    forward_variables_from(invoker, [ "testonly" ])
+    public_deps = [ ":$crate_name" ]
+  }
+}
