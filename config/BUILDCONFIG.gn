@@ -217,6 +217,19 @@ set_defaults("executable") {
   configs = default_executable_configs
 }
 
+# GN-native rust built-ins: base rust flag configs as defaults (like upstream
+# Fuchsia). Per-crate edition is added by targets with `configs += [ edition ]`.
+default_rust_configs = [
+  "//build/config/rust:target",
+  "//build/config/rust:panic_abort",
+]
+set_defaults("rust_library") {
+  configs = default_rust_configs
+}
+set_defaults("rust_proc_macro") {
+  configs = default_rust_configs
+}
+
 if (is_fuchsia) {
   if (!toolchain_variant.is_pic_default) {
     # In the main toolchain, shared_library just redirects to the same

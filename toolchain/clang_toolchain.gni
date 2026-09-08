@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//build/config/clang/clang.gni")
+import("//build/rust/modern_toolchain.gni")
 import("//build/toolchain/ccache.gni")
 import("//build/toolchain/goma.gni")
 
@@ -107,6 +108,11 @@ template("clang_toolchain") {
                              "ld",
                              "strip",
                            ])
+
+    # The modern nightly rustc used by GN-native rust_* targets. GN fills the
+    # dependency graph automatically via {{externs}} / {{rustdeps}}, so no
+    # per-crate --extern wiring is needed (unlike the modern_rustc action shim).
+    rustc = rebase_path("$modern_rustc_prefix/rustc", root_build_dir)
 
     # These library switches can apply to all tools below.
     lib_switch = "-l"
@@ -277,6 +283,79 @@ template("clang_toolchain") {
     tool("copy") {
       command = copy_command
       description = copy_description
+    }
+
+    # GN-native Rust tools. These reproduce the modern_rustc action shim's rustc
+    # invocation, but let GN synthesize the dependency flags: {{externs}}
+    # expands to the --extern crate=path list and {{rustdeps}} to the
+    # -Ldependency=<dir> search paths, both derived from each target's `deps`
+    # graph. That is the mechanism that removes the hand-maintained extern
+    # registry. rustc finds the Fuchsia std from its own sysroot (the rust-modern
+    # install), so no explicit --sysroot is passed, matching the shim.
+    tool("rust_rlib") {
+      depfile = "{{output}}.d"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      description = "RUST {{output}}"
+
+      # Use a literal "lib" prefix rather than output_prefix: GN suppresses
+      # output_prefix when the crate name already starts with "lib" (e.g. libc),
+      # producing "libc.rlib", which rustc's -Ldependency search reads as crate
+      # "c" and cannot resolve transitively. rustc expects "liblibc.rlib".
+      outputs =
+          [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
+      default_output_dir = "{{target_out_dir}}"
+      default_output_extension = ".rlib"
+    }
+
+    tool("rust_staticlib") {
+      depfile = "{{output}}.d"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      description = "RUST {{output}}"
+      outputs = [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
+      default_output_dir = "{{target_out_dir}}"
+      default_output_extension = ".a"
+    }
+
+    tool("rust_macro") {
+      depfile = "{{output}}.d"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} --extern proc_macro {{rustdeps}} {{externs}}"
+      description = "RUST {{output}}"
+      outputs =
+          [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
+
+      # Emit proc-macro .so files under the crate's target_out_dir (not
+      # root_out_dir), matching where the modern_rustc shim and the crate_graph
+      # search paths expect them, so shim consumers link native proc-macros.
+      default_output_dir = "{{target_out_dir}}"
+      default_output_extension = ".so"
+    }
+
+    tool("rust_bin") {
+      depfile = "{{output}}.d"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      description = "RUST {{output}}"
+      outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
+      default_output_dir = "{{root_out_dir}}"
+    }
+
+    tool("rust_dylib") {
+      depfile = "{{output}}.d"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      description = "RUST {{output}}"
+      outputs =
+          [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
+      default_output_dir = "{{root_out_dir}}"
+      default_output_extension = ".so"
+    }
+
+    tool("rust_cdylib") {
+      depfile = "{{output}}.d"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      description = "RUST {{output}}"
+      outputs =
+          [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
+      default_output_dir = "{{root_out_dir}}"
+      default_output_extension = ".so"
     }
 
     # When invoking this toolchain not as the default one, these args will be
