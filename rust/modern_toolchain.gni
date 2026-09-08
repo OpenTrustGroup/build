@@ -1,0 +1,30 @@
+# Copyright 2026 The Fuchsia Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+declare_args() {
+  # In-tree modern Rust and clang toolchains, fetched from CIPD into
+  # //buildtools/linux-x64 by buildtools/update.sh (see the rust-modern and
+  # clang-modern entries in buildtools/fuchsia.ensure), so fuchsia-2018 builds
+  # without referencing an external checkout.
+  modern_rust_toolchain_root = "//buildtools/linux-x64/rust-modern"
+  modern_rust_clang_prefix = "//buildtools/linux-x64/clang-modern"
+  modern_rustc_prefix = "$modern_rust_toolchain_root/bin"
+  modern_rustc_expected_release = "1.97.0-nightly"
+  modern_rustc_expected_commit_hash =
+      "d32e620a107b5b3dccd9ddb53fa124956a92b589"
+  modern_rust_clang_resource_version = "23"
+}
+
+if (current_cpu == "x64") {
+  modern_rust_fuchsia_target = "x86_64-unknown-fuchsia"
+} else if (current_cpu == "arm64") {
+  modern_rust_fuchsia_target = "aarch64-unknown-fuchsia"
+} else {
+  assert(false, "modern Rust is only wired for x64 and arm64 Fuchsia targets")
+}
+
+modern_rust_clang_resource_lib =
+    "$modern_rust_clang_prefix/lib/clang/$modern_rust_clang_resource_version/lib/$modern_rust_fuchsia_target"
+modern_rust_clang_target_lib =
+    "$modern_rust_clang_prefix/lib/$modern_rust_fuchsia_target"

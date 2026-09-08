@@ -1,0 +1,101 @@
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/rust/rust_coverage.gni")
+import("//build/rust/modern_toolchain.gni")
+
+# Compiles the std_runtime bridge to a bare Fuchsia-target object file, linked
+# into native rust binaries and unit-test binaries. It defines the modern libstd
+# symbols the 2018 userspace lacks (launchpad/fdio shims and the zx_futex_wait /
+# zx_object_get_info wrappers).
+#
+# GN-native rust only emits fully linked artifacts, never a bare object, and a
+# rust staticlib is self-contained (it bundles core, compiler_builtins, and a
+# mandatory panic handler), so neither is a drop-in for this partial object: a
+# staticlib collides with the host binary's own core/panic runtime when linked
+# in. This single-purpose action keeps the emit=obj path for that one leaf. It
+# takes no rust dependencies, so no --extern wiring is involved.
+template("std_runtime_object") {
+  _source = "//garnet/lib/rust/crates/shim/std_runtime/std_runtime.rs"
+  _rustc = "${modern_rustc_prefix}/rustc"
+  _output = "$target_out_dir/$target_name.o"
+
+  action(target_name) {
+    forward_variables_from(invoker,
+                           [
+                             "testonly",
+                             "visibility",
+                           ])
+    script = "//build/rust/modern_rustc.py"
+    sources = [ _source ]
+    outputs = [ _output ]
+
+    inputs = [ _rustc ]
+    if (defined(modern_rust_toolchain_version_files)) {
+      inputs += modern_rust_toolchain_version_files
+    }
+
+    args = [
+      "--rustc",
+      rebase_path(_rustc, root_build_dir),
+      "--expected-release",
+      modern_rustc_expected_release,
+      "--expected-commit-hash",
+      modern_rustc_expected_commit_hash,
+      "--crate-name",
+      "std_runtime",
+      "--crate-type",
+      "lib",
+      "--edition",
+      "2018",
+      "--out",
+      rebase_path(_output, root_build_dir),
+      "--root",
+      rebase_path(_source, root_build_dir),
+      "--target",
+      modern_rust_fuchsia_target,
+      "--rustflag=-Cpanic=abort",
+      "--rustflag=-Cforce-unwind-tables=yes",
+
+      # Line tables, matching the -Cdebuginfo=1 that //build/config/rust gives
+      # every other rust target. This object is compiled by invoking rustc
+      # directly rather than through rustc_library/rustc_binary, so it does not
+      # pick that up and defaulted to no debug info at all. Its
+      # __wrap_zx_futex_wait sits at the top of every parked-thread backtrace on
+      # this tree, and without a line table the symbolizer can only report the
+      # codegen-unit name and "?" for the line.
+      "--rustflag=-Cdebuginfo=1",
+      # Gate this direct-rustc leaf with the same deny-warnings policy the
+      # rustc_library/rustc_binary templates apply to every other rust target.
+      "--rustflag=-Dwarnings",
+    ]
+
+    # Match the aarch64 platform ABI of the prebuilt std (see
+    # build/config/rust:BUILD.gn): x18 is reserved and shadow-call-stack is on.
+    # Without these the std_runtime object links against std with an ABI
+    # mismatch. These rustflags must precede the "--" separator so
+    # modern_rustc.py forwards them to rustc.
+    if (modern_rust_fuchsia_target == "aarch64-unknown-fuchsia") {
+      args += [
+        "--rustflag=-Zfixed-x18",
+        "--rustflag=-Zsanitizer=shadow-call-stack",
+      ]
+    }
+
+    # In a coverage build, compile the continuous-mode syscall shims the
+    # std_runtime object contributes to every instrumented rust test binary.
+    # This rustflag must precede the "--" separator so modern_rustc.py forwards
+    # it to rustc rather than treating it as a trailing positional argument.
+    if (rust_coverage) {
+      args += [ "--rustflag=--cfg=rust_coverage" ]
+    }
+
+    args += [
+      "--emit",
+      "obj",
+      "--",
+      rebase_path(_source, root_build_dir),
+    ]
+  }
+}

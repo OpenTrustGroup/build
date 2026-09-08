@@ -1,0 +1,162 @@
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/rust/rust_coverage.gni")
+import("//build/rust/modern_toolchain.gni")
+
+# Rust compiler flag configs applied to GN-native rust targets (rust_library,
+# rust_proc_macro, rust_binary), carrying the Fuchsia target triple, panic
+# strategy, and edition so native rust targets compile with the right flags.
+
+config("edition_2021") {
+  rustflags = [ "--edition=2021" ]
+}
+
+config("edition_2018") {
+  rustflags = [ "--edition=2018" ]
+}
+
+config("edition_2015") {
+  rustflags = [ "--edition=2015" ]
+}
+
+# Rust lint configs live in //build/config/rust/lints, mirroring upstream
+# Fuchsia. The default set is applied to every native rust target by
+# rustc_library/rustc_binary; per-lint allow_<lint> opt-outs are attached by the
+# ported crates that need them.
+
+# Selects the Fuchsia target triple when compiling for the Fuchsia toolchain.
+# Host rust targets (e.g. proc-macros) keep rustc's host default.
+config("target") {
+  if (current_os == "fuchsia") {
+    rustflags = [
+      "--target",
+      modern_rust_fuchsia_target,
+
+      # Emit line tables so on-device backtraces symbolize to function and file:line. This
+      # is upstream's "backtrace" debuginfo level. Full "-Cdebuginfo=2" is meant for
+      # interactive debugging and, despite the device binaries being stripped, measurably
+      # grows the shipped code: it added 13% to fxfs_lib_test's loadable text. Line tables
+      # symbolize just as well and leave the image byte-for-byte the size it was.
+      "-Cdebuginfo=1",
+    ]
+
+    # On aarch64 Fuchsia x18 is reserved and shadow-call-stack is on. These are
+    # ABI flags: every rust crate (including the prebuilt std) must agree, so
+    # they belong on all rust compiles (libraries and binaries), not only the
+    # final binary link.
+    if (modern_rust_fuchsia_target == "aarch64-unknown-fuchsia") {
+      rustflags += [
+        "-Zfixed-x18",
+        "-Zsanitizer=shadow-call-stack",
+      ]
+    }
+  } else if (current_os == "linux" && current_toolchain != host_toolchain) {
+    # A guest-linux target toolchain (e.g. linux_arm64) compiles for the guest
+    # triple. Host rust targets keep rustc's host default.
+    rustflags = [
+      "--target",
+      "aarch64-unknown-linux-gnu",
+    ]
+  }
+}
+
+# Fuchsia userspace uses panic=abort.
+config("panic_abort") {
+  if (current_os == "fuchsia") {
+    rustflags = [
+      "-Cpanic=abort",
+      "-Cforce-unwind-tables=yes",
+    ]
+  }
+}
+
+# LLVM source-based coverage instrumentation for rust test binaries. Gated on
+# the rust_coverage build arg so a normal build is unaffected. -Cinstrument-
+# coverage implies -Csymbol-mangling-version=v0. The profile runtime is
+# provided by rustc's own profiler_builtins, so no extra runtime is linked here.
+config("coverage") {
+  if (rust_coverage && current_os == "fuchsia") {
+    # Fuchsia's native continuous-mode delivery: the profile runtime relocates
+    # the live counters into a VMO it maps and publishes from a startup
+    # constructor, so coverage survives a test that aborts. The runtime uses
+    # modern zircon syscall ABIs, so std_runtime shims the ones the 2018 kernel
+    # spells differently (_zx_vmo_create options, _zx_vmar_map arg order) and
+    # renames each published VMO so per-process profiles do not collide; see
+    # std_runtime.rs.
+    rustflags = [
+      "-Cinstrument-coverage",
+      "-Cllvm-args=-runtime-counter-relocation=true",
+      "-Clink-arg=-Wl,--wrap=_zx_vmo_create",
+      "-Clink-arg=-Wl,--wrap=_zx_vmar_map",
+      "-Clink-arg=-Wl,--wrap=__sanitizer_publish_data",
+    ]
+  }
+}
+
+# Link flags for a Fuchsia rust binary: the clang linker, sysroot, library
+# search paths, and -lc/-lzircon, passed as -Clink-arg. The binary-only
+# std_runtime.o object and its --wrap / -llaunchpad / -lfdio flags are added
+# per-target in rustc_binary.gni (the object path is per-binary), not here.
+config("fuchsia_bin_link") {
+  if (current_os == "fuchsia") {
+    # This tree exports one Zircon sysroot rather than a per-toolchain one, and
+    # it already carries the backtrace, fdio, launchpad and sysroot atoms a
+    # native rust binary links against.
+    _sysroot =
+        rebase_path("$root_out_dir/sdks/zircon_sysroot/sysroot", root_build_dir)
+    _shared_lib_dir =
+        rebase_path(get_label_info("//default($shlib_toolchain)", "root_out_dir"),
+                    root_build_dir)
+    _clang_bin = rebase_path("$modern_rust_clang_prefix/bin/clang", root_build_dir)
+    _clang_resource_lib =
+        rebase_path(modern_rust_clang_resource_lib, root_build_dir)
+    _clang_target_lib = rebase_path(modern_rust_clang_target_lib, root_build_dir)
+
+    rustflags = [
+      "-Clinker=$_clang_bin",
+      "-Clink-arg=--target=$modern_rust_fuchsia_target",
+      "-Clink-arg=--sysroot=$_sysroot",
+      "-Clink-arg=-L$_sysroot/lib",
+      "-Clink-arg=-L$_shared_lib_dir",
+      "-Clink-arg=-L$_clang_resource_lib",
+      "-Clink-arg=-L$_clang_target_lib",
+      "-Clink-arg=-Wl,--pack-dyn-relocs=none",
+      "-Clink-arg=-Wl,-dynamic-linker=ld.so.1",
+      "-Clink-arg=-Wl,--icf=all",
+      "-Clink-arg=-Wl,--no-execute-only",
+      "-Clink-arg=-Wl,-zrel",
+      "-Clink-arg=-lc",
+      "-Clink-arg=-lzircon",
+    ]
+  }
+}
+
+# Link flags for a guest-linux rust binary (e.g. the virtio_vsock test util in
+# the Debian arm64 guest). The modern clang drives the link against the
+# downloaded aarch64 glibc sysroot with lld; glibc crt objects and libc come
+# from the sysroot, and rustc supplies the target libstd. None of the Fuchsia
+# std_runtime / zircon / launchpad machinery applies.
+config("linux_bin_link") {
+  if (current_os == "linux" && current_toolchain != host_toolchain) {
+    _clang_bin = rebase_path("$modern_rust_clang_prefix/bin/clang", root_build_dir)
+    _sysroot =
+        rebase_path("//prebuilt/third_party/sysroot/linux-${current_cpu}",
+                    root_build_dir)
+
+    rustflags = [
+      # Static glibc: the toybox guest initramfs has no dynamic loader, so the
+      # in-guest binary must be fully static. Strip symbols to keep it small
+      # (an unstripped Rust binary is ~10 MB). --allow-multiple-definition
+      # tolerates the overlapping symbols in glibc's static archives.
+      "-Ctarget-feature=+crt-static",
+      "-Cstrip=symbols",
+      "-Clinker=$_clang_bin",
+      "-Clink-arg=--target=aarch64-unknown-linux-gnu",
+      "-Clink-arg=--sysroot=$_sysroot",
+      "-Clink-arg=-fuse-ld=lld",
+      "-Clink-arg=-Wl,--allow-multiple-definition",
+    ]
+  }
+}

@@ -1,0 +1,96 @@
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Rust lint configs for GN-native rust targets, mirroring upstream Fuchsia's
+# //build/config/rust/lints. rustc_library and rustc_binary apply the default
+# set (allow_default, deny_default, toolchain_roll_exceptions, werror) to every
+# native rust target. A ported Track A crate whose upstream code cannot be
+# fixed without diverging waives one specific residue lint by attaching the
+# matching allow_<lint> config below; each is scoped by its own visibility
+# allowlist, so an exemption cannot spread to another crate unnoticed.
+
+# Promote every warn-by-default lint to a hard error so no warning survives the
+# build. Mirrors upstream's //build/config:werror (deny_warnings).
+config("werror") {
+  rustflags = [ "-Dwarnings" ]
+}
+
+# Lints denied as bug-class, mirroring upstream deny_default: a dropped
+# Result/future, a null deref, or an invalid value is never porting residue.
+# Denying each lint by name keeps it an error even where the werror gate is not
+# applied. No allow_<lint> config is offered for these, so as a matter of policy
+# they are fixed, not waived -- a crate could technically append its own -A to
+# override (these are deny, not forbid), but must not.
+config("deny_default") {
+  rustflags = [
+    "-Dderef_nullptr",
+    "-Dinvalid_value",
+    "-Dunused_must_use",
+  ]
+}
+
+# Tolerate an unknown lint name so a lint renamed across the rustc used here and
+# upstream does not itself become an error. Mirrors upstream allow_default.
+config("allow_default") {
+  rustflags = [ "-Aunknown_lints" ]
+}
+
+# Blanket allows for lints that fire on legitimate upstream patterns the newer
+# rustc flags, pending a toolchain roll. Applied globally, mirroring upstream
+# toolchain_roll_exceptions.
+config("toolchain_roll_exceptions") {
+  rustflags = [
+    "-Arenamed_and_removed_lints",
+    "-Anon_local_definitions",
+    "-Amismatched_lifetime_syntaxes",
+  ]
+}
+
+# Per-lint opt-outs for ported Track A residue. Each visibility list is the exact
+# set of crates measured to emit that lint on origin/otg-dev; extend a list (with
+# a measured reason) when importing another crate whose residue cannot be fixed.
+
+config("allow_dead_code") {
+  rustflags = [ "-Adead_code" ]
+  visibility = [
+    "//garnet/lib/rust/crates/fuchsia_async:*",
+    "//garnet/lib/rust/crates/fxfs:*",
+    "//garnet/lib/rust/crates/shim/bitflags:*",
+    "//garnet/lib/rust/crates/shim/fuchsia_component:*",
+  ]
+}
+
+config("allow_deprecated") {
+  rustflags = [ "-Adeprecated" ]
+  visibility = [
+    "//garnet/bin/guest/vmm/device/virtio_vsock:*",
+    "//garnet/lib/rust/crates/fxfs:*",
+  ]
+}
+
+config("allow_non_camel_case_types") {
+  rustflags = [ "-Anon_camel_case_types" ]
+  visibility = [ "//garnet/lib/rust/crates/shim/fuchsia_syslog:*" ]
+}
+
+config("allow_noop_method_call") {
+  rustflags = [ "-Anoop_method_call" ]
+  visibility = [ "//garnet/lib/rust/crates/vfs:*" ]
+}
+
+config("allow_unused_imports") {
+  rustflags = [ "-Aunused_imports" ]
+  visibility = [
+    "//garnet/lib/rust/crates/fidl:*",
+    "//garnet/lib/rust/crates/fxfs:*",
+    "//garnet/lib/rust/crates/machina-virtio-device:*",
+    "//garnet/lib/rust/crates/storage/block_client:*",
+    "//garnet/lib/rust/crates/vfs:*",
+  ]
+}
+
+config("allow_unused_parens") {
+  rustflags = [ "-Aunused_parens" ]
+  visibility = [ "//garnet/lib/rust/crates/fxfs:*" ]
+}
