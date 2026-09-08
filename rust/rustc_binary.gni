@@ -1,0 +1,300 @@
+# Copyright 2018 The Fuchsia Authors. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/package.gni")
+import("//build/rust/std_runtime_object.gni")
+
+# Defines a Rust binary
+#
+# Parameters
+#
+#   name
+#     Name of the crate as defined in its manifest file. If not specified, it is
+#     assumed to be the same as the target name.
+#
+#   version (optional)
+#     Semver version of the crate as seen on crates.io.
+#
+#   deps (optional)
+#     List of rust_library GN targets on which this crate depends.
+#     Third party crates can be included through paths like
+#     "//third_party/rust-crates/rustc_deps:<cratename>",
+#
+#   non_rust_deps (optional)
+#     List of non-rust_library GN targets on which this crate depends.
+#
+#   with_unit_tests (optional)
+#     Builds unit tests associated with the binary. This will create a
+#     `<name>-bin-unit-test` test file in the output directory.
+#
+#   source_root (optional)
+#     Location of the crate root (e.g. `src/main.rs` or `src/lib.rs`).
+#     This defaults to `./src/main.rs` for binaries and `./src/lib.rs` for libraries,
+#     and should only be changed when absolutely necessary
+#     (such as in the case of generated code).
+#
+#   output_name (optional)
+#     Name of the output file.
+#
+# Example of usage:
+#
+#   rustc_binary("foo") {
+#     deps = [
+#       "//garnet/public/rust/crates/bar",
+#       "//third_party/rust-crates/rustc_deps:clap",
+#       "//third_party/rust-crates/rustc_deps:serde",
+#       "//third_party/rust-crates/rustc_deps:slab",
+#     ]
+#     with_unit_tests = true
+#   }
+template("rustc_binary") {
+  # See the note in rustc_library.gni: `edition` selects the native path, and
+  # this tree offers only that path. A crate without an edition belongs in the
+  # older cargo-driven `rust_binary` template next door.
+  assert(defined(invoker.edition),
+         "rustc_binary() is the native-rust template and requires " +
+             "`edition`; use rust_binary() for a cargo-managed crate")
+
+  if (defined(invoker.edition)) {
+    # GN-native rust binary path (gn 1943). Emitted as an executable with a rust
+    # crate_root, linked with the Fuchsia rust link config. The std_runtime.o
+    # object (which bridges modern libstd symbols the 2018 userspace lacks) is
+    # built by the std_runtime_object action and linked in, along with the
+    # --wrap / -llaunchpad / -lfdio flags.
+    #
+    # version is metadata unused by the native path. When with_unit_tests is
+    # set, a companion test binary is emitted below, mirroring the rustc_library
+    # native test path. test_deps is only consumed inside that block, so guard it
+    # the same way so a caller may pass test_deps without with_unit_tests.
+    not_needed(invoker, [ "version" ])
+    if (!(defined(invoker.with_unit_tests) && invoker.with_unit_tests)) {
+      not_needed(invoker, [ "test_deps" ])
+    }
+    _edition = "2018"
+    if (defined(invoker.edition)) {
+      _edition = invoker.edition
+    }
+
+    # A guest-linux target toolchain (e.g. linux_arm64) builds an ordinary Linux
+    # executable for delivery into the guest. It needs none of the Fuchsia
+    # std_runtime object, zircon syscall --wrap flags, launchpad/fdio, or the
+    # zircon sysroot export; those apply only to the Fuchsia toolchain. The link
+    # config //build/config/rust:linux_bin_link supplies the guest triple,
+    # sysroot, and lld instead of fuchsia_bin_link.
+    _is_guest_linux =
+        current_os == "linux" && current_toolchain != host_toolchain
+
+    if (_is_guest_linux) {
+      _configs = [
+        "//build/config/rust:target",
+        "//build/config/rust:linux_bin_link",
+        "//build/config/rust/lints:allow_default",
+        "//build/config/rust/lints:deny_default",
+        "//build/config/rust/lints:toolchain_roll_exceptions",
+        "//build/config/rust/lints:werror",
+      ]
+    } else {
+      _runtime_target = "${target_name}_std_runtime"
+      _runtime_object = "$target_out_dir/$_runtime_target.o"
+
+      std_runtime_object(_runtime_target) {
+        forward_variables_from(invoker, [ "testonly" ])
+      }
+
+      _configs = [
+        "//build/config/rust:target",
+        "//build/config/rust:panic_abort",
+        "//build/config/rust:fuchsia_bin_link",
+        "//build/config/rust/lints:allow_default",
+        "//build/config/rust/lints:deny_default",
+        "//build/config/rust/lints:toolchain_roll_exceptions",
+        "//build/config/rust/lints:werror",
+      ]
+    }
+    if (_edition == "2015") {
+      _configs += [ "//build/config/rust:edition_2015" ]
+    } else if (_edition == "2021") {
+      _configs += [ "//build/config/rust:edition_2021" ]
+    } else {
+      _configs += [ "//build/config/rust:edition_2018" ]
+    }
+
+    # A crate attaches an allow_<lint> config to exempt itself from the werror
+    # gate without editing the ported source. It works because rustc gives a
+    # specific lint level precedence over the broad `warnings` group that
+    # -D warnings sets, independent of flag order -- the same rule that lets the
+    # default allow_default / toolchain_roll_exceptions flags take effect even
+    # though they precede -D warnings. The per-crate configs are still appended
+    # after _configs for clarity, and added to the unit-test build below so
+    # exemptions cover the --test compile too.
+    _extra_configs = []
+    if (defined(invoker.configs)) {
+      _extra_configs = invoker.configs
+    }
+
+    _crate_name = target_name
+    if (defined(invoker.name)) {
+      _crate_name = invoker.name
+    }
+    _crate_root = "src/main.rs"
+    if (defined(invoker.source_root)) {
+      _crate_root = invoker.source_root
+    }
+
+    if (_is_guest_linux) {
+      _std_rustflags = []
+    } else {
+      _std_rustflags = [
+        "-Clink-arg=" + rebase_path(_runtime_object, root_build_dir),
+        "-Clink-arg=-Wl,--wrap=zx_futex_wait",
+        "-Clink-arg=-Wl,--wrap=zx_object_get_info",
+        "-Clink-arg=-llaunchpad",
+        "-Clink-arg=-lfdio",
+      ]
+    }
+    if (defined(invoker.rustflags)) {
+      _std_rustflags += invoker.rustflags
+    }
+
+    executable(target_name) {
+      forward_variables_from(invoker,
+                             [
+                               "sources",
+                               "deps",
+                               "aliased_deps",
+                               "output_name",
+                               "testonly",
+                               "visibility",
+                               "rustenv",
+                             ])
+
+      # The std_runtime object reaches the linker via -Clink-arg, opaque to GN,
+      # so a target dep on the action is only an order-only ninja edge. List
+      # the object as an explicit input so the binary relinks when it changes.
+      # The guest-linux path links no such object.
+      if (!_is_guest_linux) {
+        inputs = [ _runtime_object ]
+      }
+      if (defined(invoker.inputs)) {
+        if (!defined(inputs)) {
+          inputs = []
+        }
+        inputs += invoker.inputs
+      }
+      crate_name = _crate_name
+      crate_root = _crate_root
+
+      # Default the binary into target_out_dir, matching the shim path that
+      # image manifests and packages reference. GN's executable() otherwise
+      # emits into root_out_dir, which those consumers do not expect. The
+      # guest-linux path keeps the executable() default (root_out_dir) so the
+      # binary lands at the linux_exe_path the romfs image expects.
+      if (defined(invoker.output_dir)) {
+        output_dir = invoker.output_dir
+      } else if (!_is_guest_linux) {
+        output_dir = target_out_dir
+      }
+      configs = []
+      configs = _configs + _extra_configs
+      rustflags = _std_rustflags
+      if (!defined(deps)) {
+        deps = []
+      }
+      if (!_is_guest_linux) {
+        deps += [
+          ":$_runtime_target",
+          "//garnet/public/sdk:zircon_sysroot_export",
+        ]
+      }
+      if (defined(invoker.non_rust_deps)) {
+        deps += invoker.non_rust_deps
+      }
+    }
+
+    if (defined(invoker.with_unit_tests) && invoker.with_unit_tests &&
+        !_is_guest_linux) {
+      # Unit-test binary: recompile the crate sources with --test and link the
+      # Fuchsia binary runtime, mirroring the rustc_library native test path.
+      _test_target = "${target_name}_test"
+      _test_name = "${_crate_name}_bin_test"
+      _test_runtime_target = "${_test_target}_std_runtime"
+      _test_runtime_object = "$target_out_dir/$_test_runtime_target.o"
+
+      std_runtime_object(_test_runtime_target) {
+        testonly = true
+      }
+
+      _test_deps = []
+      if (defined(invoker.deps)) {
+        _test_deps += invoker.deps
+      }
+      if (defined(invoker.non_rust_deps)) {
+        _test_deps += invoker.non_rust_deps
+      }
+      if (defined(invoker.test_deps)) {
+        _test_deps += invoker.test_deps
+      }
+
+      _test_rustflags = [
+        "--test",
+        "-Zpanic_abort_tests",
+        "-Clink-arg=" + rebase_path(_test_runtime_object, root_build_dir),
+        "-Clink-arg=-Wl,--wrap=zx_futex_wait",
+        "-Clink-arg=-Wl,--wrap=zx_object_get_info",
+        "-Clink-arg=-llaunchpad",
+        "-Clink-arg=-lfdio",
+      ]
+      if (defined(invoker.rustflags)) {
+        _test_rustflags += invoker.rustflags
+      }
+
+      executable(_test_target) {
+        forward_variables_from(invoker,
+                               [
+                                 "aliased_deps",
+                                 "rustenv",
+                               ])
+
+        # See the note on the main binary: the std_runtime object is opaque to
+        # GN as a -Clink-arg, so list it as an explicit input to force a relink
+        # when it changes.
+        inputs = [ _test_runtime_object ]
+        if (defined(invoker.inputs)) {
+          inputs += invoker.inputs
+        }
+        testonly = true
+        output_name = _test_name
+        output_dir = target_out_dir
+        crate_name = _crate_name
+        crate_root = _crate_root
+        sources = invoker.sources
+        configs = []
+
+        # Instrument the bin-crate unit test for coverage too, matching the
+        # rustc_library test path; the config is a no-op unless rust_coverage
+        # is set. _configs already carries fuchsia_bin_link for this target.
+        configs = _configs + [ "//build/config/rust:coverage" ] + _extra_configs
+        rustflags = _test_rustflags
+        deps = _test_deps + [
+                 ":$_test_runtime_target",
+                 "//garnet/public/sdk:zircon_sysroot_export",
+               ]
+      }
+
+      package("${target_name}_test_package") {
+        testonly = true
+        system_image = true
+        deps = [ ":$_test_target" ]
+        tests = [
+          {
+            name = rebase_path(get_label_info(":$_test_target",
+                                              "target_out_dir") + "/$_test_name",
+                               root_build_dir)
+            dest = "rust/$_test_name"
+          },
+        ]
+      }
+    }
+  }
+}
