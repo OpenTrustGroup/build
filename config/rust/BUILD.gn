@@ -81,15 +81,13 @@ config("coverage") {
     # Fuchsia's native continuous-mode delivery: the profile runtime relocates
     # the live counters into a VMO it maps and publishes from a startup
     # constructor, so coverage survives a test that aborts. The runtime uses
-    # modern zircon syscall ABIs, so std_runtime shims the ones the 2018 kernel
-    # spells differently (_zx_vmo_create options, _zx_vmar_map arg order) and
-    # renames each published VMO so per-process profiles do not collide; see
-    # std_runtime.rs.
+    # modern zircon syscall ABIs, so std_runtime shims the one this kernel
+    # spells differently (_zx_vmo_create options) and renames each published VMO
+    # so per-process profiles do not collide; see std_runtime.rs.
     rustflags = [
       "-Cinstrument-coverage",
       "-Cllvm-args=-runtime-counter-relocation=true",
       "-Clink-arg=-Wl,--wrap=_zx_vmo_create",
-      "-Clink-arg=-Wl,--wrap=_zx_vmar_map",
       "-Clink-arg=-Wl,--wrap=__sanitizer_publish_data",
     ]
   }
