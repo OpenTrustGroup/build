@@ -49,6 +49,32 @@ testonly = true
 
 import("//build/gn/finalize_manifests.gni")
 
+# Name the Fxfs server binary as /boot/bin/fxfs for the final /boot manifest.
+# The binary is built in the garnet layer, so it cannot come from the Zircon
+# manifests the way the other /boot filesystem servers do.
+if (zircon_project == "venus-ci") {
+  action("boot_fxfs.manifest") {
+    fxfs_bin_label = "//garnet/lib/rust/crates/fxfs:fxfs_bin"
+    fxfs_bin = get_label_info(fxfs_bin_label, "target_out_dir") + "/fxfs_bin"
+
+    script = "//build/gn/write_manifest.py"
+    deps = [
+      fxfs_bin_label,
+    ]
+    inputs = [
+      fxfs_bin,
+    ]
+    outputs = [
+      fxfs_boot_manifest,
+    ]
+    args = [
+      "--manifest",
+      rebase_path(fxfs_boot_manifest, root_build_dir),
+      "bin/fxfs=" + rebase_path(fxfs_bin, root_build_dir),
+    ]
+  }
+}
+
 finalize_manifests_template("finalize_manifests") {
   is_release = false
   final_release_groups = "all"

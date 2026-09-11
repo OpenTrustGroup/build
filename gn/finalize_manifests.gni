@@ -22,6 +22,13 @@ finalize_manifests_extra = [
   "//build/gn/package_imports_resolver.py",
 ]
 
+# Manifest naming the Fxfs server binary as /boot/bin/fxfs. It is written by
+# //build/gn:boot_fxfs.manifest and folded into the final /boot manifest below,
+# so the binary is stripped and its shared libraries resolved like any other
+# /boot entry. Fxfs has to be in /boot rather than /system because the block
+# watcher launches it during early boot, before /system is serving.
+fxfs_boot_manifest = "$root_build_dir/boot_fxfs.manifest"
+
 # NOTE(GRT): Rewrite finalize_manifests from action to template to reduce duplicated codes.
 # final_release_groups : if module's group is in this var, then added into finalize_manifests. "all" is all modules.
 # final_boot_manifest : finally created manifest about /boot.
@@ -179,6 +186,14 @@ template("finalize_manifests_template") {
 
       response_file_args +=
           [ "--manifest=" + rebase_path(package_manifest, root_build_dir) ]
+    }
+
+    # Only the venus-ci verification venue builds Fxfs.
+    if (zircon_project == "venus-ci") {
+      deps += [ "//build/gn:boot_fxfs.manifest" ]
+      sources += [ fxfs_boot_manifest ]
+      response_file_args +=
+          [ "--manifest=" + rebase_path(fxfs_boot_manifest, root_build_dir) ]
     }
 
     # If final_release_groups == "", override zircon_system_groups to remove
