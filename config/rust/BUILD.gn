@@ -178,3 +178,90 @@ config("linux_bin_link") {
     ]
   }
 }
+
+# Rust half of the "asan" variant (see //build/config/sanitizers:asan, which
+# pulls this config in). The C half needs nothing here: clang's -fsanitize=
+# address drives both instrumentation and the link, including selecting
+# asan/ld.so.1 as PT_INTERP. A native rust binary reaches the linker by a
+# different road -- rustc drives it, through modern clang, with an explicit
+# -Wl,-dynamic-linker in :fuchsia_bin_link -- so each of those three pieces has
+# to be re-established for rustc.
+#
+# The runtime deliberately stays the clang 7 libclang_rt.asan-aarch64.so that
+# the image already ships, not the modern clang one. The image's ASan loader
+# and ASan libc are clang 7 builds, and they -- not the runtime -- are what
+# reserve and back the shadow (musl's __asan_early_init) and report its extent
+# (__sanitizer_shadow_bounds). Substituting a newer runtime would pair a modern
+# compiler-rt against a 2018 musl on a contract neither was built to. It is
+# compatible in the direction that matters: modern rustc's instrumentation and
+# the clang 7 runtime agree on __asan_version_mismatch_check_v8, and the clang 7
+# runtime defines every __asan_* symbol the instrumented code references.
+config("asan") {
+  if (current_os == "fuchsia") {
+    _asan_rt_dir = rebase_path(
+            "//buildtools/${host_platform}/clang/lib/clang/7.0.0/lib/fuchsia",
+            root_build_dir)
+
+    # The runtimes are named by clang triple arch, not by GN cpu name. Only
+    # arm64 is exercised here; venus is arm64 and nothing else builds this.
+    if (current_cpu == "arm64") {
+      _asan_rt = "clang_rt.asan-aarch64"
+    } else {
+      _asan_rt = "clang_rt.asan-x86_64"
+    }
+
+    rustflags = [
+      # -Zsanitizer accumulates rather than replaces, so the shadow-call-stack
+      # setting from :target survives.
+      "-Zsanitizer=address",
+
+      # The prebuilt std is built with shadow-call-stack only, so mixing in
+      # address is an ABI mismatch by rustc's accounting. It is the intended
+      # configuration here: uninstrumented std is unchecked, not unsound, and
+      # heap errors inside it are still caught by the runtime's interceptors.
+      "-Cunsafe-allow-abi-mismatch=sanitizer",
+
+      # Link the system runtime below instead of the one bundled with rustc,
+      # which is built for a different std and is not in the image.
+      "-Zexternal-clangrt",
+      "-Clink-arg=-L$_asan_rt_dir",
+      "-Clink-arg=-l$_asan_rt",
+
+      # Overrides the -Wl,-dynamic-linker=ld.so.1 that :fuchsia_bin_link sets;
+      # lld takes the last one. Without this the binary is instrumented but
+      # loads the ordinary libc, which maps no shadow, and every check lands in
+      # unreserved memory -- inert, and quietly so.
+      "-Clink-arg=-Wl,-dynamic-linker=asan/ld.so.1",
+
+      # ASan captures a stack trace on every allocation, not just on error,
+      # and unwinds those by frame pointer. This is the rust counterpart of
+      # the :frame_pointers config the variant applies to the C half.
+      "-Cforce-frame-pointers=yes",
+
+      # Keep the rust unwinder out of .dynsym. lld exports a definition from
+      # the executable as soon as a DT_NEEDED library references it, and the
+      # ASan runtime imports _Unwind_Backtrace and _Unwind_GetIP. Rust's
+      # bundled libunwind supplies both, so the executable would interpose
+      # them over the lib/asan/libunwind.so.1 the runtime DT_NEEDs and was
+      # built against -- and rust's copy is shadow-call-stack instrumented,
+      # so its first instruction is `str x30, [x18], #8`. The clang 7 runtime
+      # predates SCS and uses x18 as scratch, so by the time it unwinds for a
+      # report x18 is 0 and the callback takes a fatal page fault at address
+      # 0, truncating the report right after the "WRITE of size N" line. The
+      # error is still detected; only the diagnosis is lost. A fuchsia
+      # executable exports nothing by convention (the C probe's .dynsym is
+      # empty), so hiding these costs nothing and hands the runtime back the
+      # non-instrumented unwinder it expects.
+      "-Clink-arg=-Wl,--exclude-libs=ALL",
+
+      # Let instrumented code know it is instrumented. Clang answers this with
+      # __has_feature(address_sanitizer); rustc's equivalent, cfg(sanitize =
+      # "address"), is unstable, so this config -- the only thing that puts
+      # rustc's address sanitizer on a target in this tree -- hands the fact
+      # over as a plain cfg. A positive control needs it: without it an
+      # uninstrumented build cannot tell "ASan found nothing" from "there was
+      # no ASan", and both read the same on the wire.
+      "--cfg=asan_instrumented",
+    ]
+  }
+}

@@ -25,7 +25,15 @@ variant("asan") {
 
   # ASan wants frame pointers because it captures stack traces
   # on allocations and such, not just on errors.
-  configs = [ ":frame_pointers" ]
+  #
+  # common_flags reaches cflags/asmflags/ldflags only, so it covers the C and
+  # C++ half of the variant and nothing else. Native rust targets compile and
+  # link through rustc, which sees neither, so the rust half is carried by its
+  # own config.
+  configs = [
+    ":frame_pointers",
+    "//build/config/rust:asan",
+  ]
 
   if (asan_default_options != "") {
     deps = [

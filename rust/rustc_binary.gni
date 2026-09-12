@@ -133,6 +133,15 @@ template("rustc_binary") {
       _extra_configs = invoker.configs
     }
 
+    # A rust binary sets `configs` outright rather than adding to the
+    # executable() default, because the C default set is mostly meaningless to
+    # rustc. That also drops the configs a variant toolchain contributes, which
+    # are the whole mechanism by which select_variant reaches a target, so a
+    # rust binary silently ignored its variant. Add them back. They go last so
+    # that a variant can override a flag _configs already set -- the asan
+    # variant's PT_INTERP depends on that ordering.
+    _variant_configs = toolchain_variant.configs
+
     _crate_name = target_name
     if (defined(invoker.name)) {
       _crate_name = invoker.name
@@ -196,7 +205,7 @@ template("rustc_binary") {
         output_dir = target_out_dir
       }
       configs = []
-      configs = _configs + _extra_configs
+      configs = _configs + _extra_configs + _variant_configs
       rustflags = _std_rustflags
       if (!defined(deps)) {
         deps = []
@@ -274,7 +283,8 @@ template("rustc_binary") {
         # Instrument the bin-crate unit test for coverage too, matching the
         # rustc_library test path; the config is a no-op unless rust_coverage
         # is set. _configs already carries fuchsia_bin_link for this target.
-        configs = _configs + [ "//build/config/rust:coverage" ] + _extra_configs
+        configs = _configs + [ "//build/config/rust:coverage" ] +
+                  _extra_configs + _variant_configs
         rustflags = _test_rustflags
         deps = _test_deps + [
                  ":$_test_runtime_target",
