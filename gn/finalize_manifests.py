@@ -298,9 +298,29 @@ def strip_binary_manifest(manifest, stripped_dir, examined):
         # again.  For now, multiple manifests use the same entry.target value
         # for different files, and they clobber each other in stripped_dir.
         #stripped = os.path.join(stripped_dir, entry.target)
-        stripped = os.path.join(stripped_dir, os.path.basename(entry.source))
+        # Basename alone is not unique either: the plain and ASan builds of a
+        # toolchain library differ only by an "asan/" path component, so
+        # lib/libc++.so.2 and lib/asan/libc++.so.2 both strip to
+        # stripped/libc++.so.2.  Whichever ran last then supplies both manifest
+        # entries, which puts a libc++ that DT_NEEDEDs the ASan runtime under
+        # every non-ASan binary in the image.  Keep the containing directory to
+        # tell the variants apart.
+        # A source directly in the build directory has no directory component
+        # to contribute.  Give it one anyway: every stripped output then sits
+        # at the same depth, so a file can never occupy the path where another
+        # entry's directory level belongs.
+        source_dir = os.path.basename(os.path.dirname(entry.source))
+        if source_dir in ('', os.curdir, os.pardir):
+            source_dir = '_'
+        stripped = os.path.join(stripped_dir, source_dir,
+                                os.path.basename(entry.source))
         dir = os.path.dirname(stripped)
         if not os.path.isdir(dir):
+            # Nothing is written flat under stripped_dir any more, so a plain
+            # file there is left over from the old scheme and is in the way.
+            # Clear it rather than failing the first build after the change.
+            if os.path.exists(dir):
+                os.remove(dir)
             os.makedirs(dir)
         if os.path.exists(stripped):
           os.remove(stripped)
