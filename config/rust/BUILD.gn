@@ -3,11 +3,20 @@
 # found in the LICENSE file.
 
 import("//build/config/rust/rust_coverage.gni")
+import("//build/config/sysroot.gni")
 import("//build/rust/modern_toolchain.gni")
 
 # Rust compiler flag configs applied to GN-native rust targets (rust_library,
 # rust_proc_macro, rust_binary), carrying the Fuchsia target triple, panic
 # strategy, and edition so native rust targets compile with the right flags.
+
+declare_args() {
+  # The directory holding libgcc and libgcc_eh for a guest-linux target
+  # toolchain. Like guest_linux_sysroot in //build/config/sysroot.gni, this
+  # tracks LINARO_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config.
+  guest_linux_libgcc_dir =
+      "//prebuilts/gcc-linaro-7.5.0-2019.12/lib/gcc/aarch64-linux-gnu/7.5.0"
+}
 
 config("edition_2021") {
   rustflags = [ "--edition=2021" ]
@@ -132,16 +141,14 @@ config("fuchsia_bin_link") {
 }
 
 # Link flags for a guest-linux rust binary (e.g. the virtio_vsock test util in
-# the Debian arm64 guest). The modern clang drives the link against the
-# downloaded aarch64 glibc sysroot with lld; glibc crt objects and libc come
-# from the sysroot, and rustc supplies the target libstd. None of the Fuchsia
-# std_runtime / zircon / launchpad machinery applies.
+# the REE Linux guest). The modern clang drives the link against the aarch64
+# glibc sysroot with lld; glibc crt objects and libc come from the sysroot, and
+# rustc supplies the target libstd. None of the Fuchsia std_runtime / zircon /
+# launchpad machinery applies.
 config("linux_bin_link") {
   if (current_os == "linux" && current_toolchain != host_toolchain) {
     _clang_bin = rebase_path("$modern_rust_clang_prefix/bin/clang", root_build_dir)
-    _sysroot =
-        rebase_path("//prebuilt/third_party/sysroot/linux-${current_cpu}",
-                    root_build_dir)
+    _libgcc_dir = rebase_path(guest_linux_libgcc_dir)
 
     rustflags = [
       # Static glibc: the toybox guest initramfs has no dynamic loader, so the
@@ -152,7 +159,11 @@ config("linux_bin_link") {
       "-Cstrip=symbols",
       "-Clinker=$_clang_bin",
       "-Clink-arg=--target=aarch64-unknown-linux-gnu",
-      "-Clink-arg=--sysroot=$_sysroot",
+      "-Clink-arg=--sysroot=$sysroot",
+
+      # The aarch64-unknown-linux-gnu target links the GCC unwinder, and the
+      # Linaro toolchain keeps libgcc and libgcc_eh outside the sysroot.
+      "-Clink-arg=-L$_libgcc_dir",
       "-Clink-arg=-fuse-ld=lld",
       "-Clink-arg=-Wl,--allow-multiple-definition",
     ]

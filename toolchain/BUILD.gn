@@ -6,3 +6,14 @@ import("//build/toolchain/clang_toolchain.gni")
 
 clang_host_toolchain_suite("host_${host_cpu}") {
 }
+
+# Guest-linux target toolchain for building in-guest binaries, such as the
+# virtio_vsock test util delivered into the REE Linux guest rootfs. It compiles
+# with the modern rust/clang against the aarch64 glibc sysroot; the rust link
+# config in //build/config/rust:linux_bin_link supplies the target triple,
+# sysroot, and lld linker.
+clang_toolchain_suite("linux_arm64") {
+  toolchain_cpu = "arm64"
+  toolchain_os = "linux"
+  use_strip = true
+}
