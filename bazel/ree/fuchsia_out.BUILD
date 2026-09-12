@@ -3,6 +3,7 @@ filegroup(
     srcs = glob([
         "*",
         "exe.unstripped/**",
+        "linux_arm64/*",
         "package/**",
         "provision/**",
     ]),

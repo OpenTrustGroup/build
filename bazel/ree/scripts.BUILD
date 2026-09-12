@@ -49,3 +49,13 @@ filegroup(
     name = "gen_prefab",
     srcs = ["gen_prefab.py"]
 )
+
+filegroup(
+    name = "guest_test_inittab",
+    srcs = ["rootfs/inittab.guest_test"],
+)
+
+filegroup(
+    name = "guest_test_console",
+    srcs = ["rootfs/guest_test_console"],
+)
