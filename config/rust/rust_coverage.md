@@ -1,65 +1,117 @@
 # Rust source-based code coverage
 
 LLVM source-based coverage for the GN-native rust tests that run under
-`/system/test/rust` in the QEMU image. It produces per-line/region coverage as
-an `llvm-cov` text report and an HTML tree.
+`/system/test/rust` in the venus HEE image. It produces per-line/region coverage
+as an `llvm-cov` text report and an HTML tree.
 
 ## How it works
 
 The 2018 kernel cannot use the modern `fx coverage` stack (DebugData FIDL, the
-Test Runner Framework, `covargs`), so coverage is assembled from three pieces:
+Test Runner Framework, `covargs`), and nebula has no ssh and no netstack, so
+neither the profile nor the harvest can leave the target the way upstream's
+does. Coverage is assembled from four pieces instead:
 
-1. **Instrumentation** — `//build/config/rust:coverage` adds `-Cinstrument-coverage`
-   and `-Cllvm-args=-runtime-counter-relocation=true` to every rust test binary
-   when the `rust_coverage` build arg is set.
+1. **Instrumentation** — `//build/config/rust:coverage` adds
+   `-Cinstrument-coverage` to every rust test binary when the `rust_coverage`
+   build arg is set, plus `-Cllvm-args=-runtime-counter-relocation=false`.
 
-2. **On-device delivery** — Fuchsia's native continuous mode. The LLVM profile
-   runtime's startup constructor relocates the live counters into a VMO it maps
-   and publishes to the loader data sink, then updates them in place as the test
-   runs; the final counts are read from the published VMO after the process
-   exits. Because the VMO is published at startup and shared with the loader,
-   coverage survives a test that aborts or panics with no clean exit.
+   That flag is the load-bearing one. Fuchsia is the target LLVM turns counter
+   relocation on for by default, which is what upstream's continuous mode needs:
+   the instrumented code then updates its counters through a bias into a VMO the
+   profile runtime publishes to the loader's data sink, and the harvest reads the
+   file the loader wrote. On nebula the tests run from the **console shell**,
+   whose loader is served by devmgr, and a published sink never becomes a file
+   there: the loader files it by opening `/tmp` in its own process
+   (`loader_service_publish_data_sink_fs` in
+   `zircon/system/ulib/loader-service/loader-service.c`), which devmgr does not
+   have, so every publish fails with `ZX_ERR_NOT_FOUND` and logs `dlsvc: cannot
+   open /tmp for data-sink "llvm-profile"`. Anything counted into that VMO is
+   lost with it, and every run reports 0%. With relocation off, the counters stay
+   in the binary's `__llvm_prf_cnts` section, where the profile runtime's buffer
+   and merge APIs can reach them.
 
-   The runtime uses modern zircon syscall ABIs, so `std_runtime` shims the two
-   the 2018 kernel spells differently — `_zx_vmo_create` (drops the
-   `ZX_VMO_RESIZABLE` option the kernel rejects) and `_zx_vmar_map` (reorders the
-   arguments) — and renames each published VMO (`__sanitizer_publish_data`
-   wrapper) so per-process profiles do not collide. The loader files each VMO
-   into the guest tmpfs at `/tmp/llvm-profile/unnamed.<koid>.profraw`. Because
-   `-Zpanic_abort_tests` runs each `#[test]` in its own subprocess, one test
-   binary emits one profile per test plus the harness (e.g.
-   `interval_tree_lib_test` leaves 41). The per-koid names keep them from
-   colliding; a harvest merges them all.
+   Fixing the loader is not an option here: zircon userspace cannot be rebuilt in
+   this checkout.
 
-3. **Host reporting** — `fx coverage` (see `scripts/devshell/coverage`) drives the
-   harvest and runs `llvm-profdata` / `llvm-cov` from the in-tree `rust-modern`
-   and `clang-modern` toolchains (both LLVM 23, format-matched to the instrumented
-   binaries).
+2. **On-target delivery** — `std_runtime` (`//garnet/lib/rust/crates/shim/std_runtime`)
+   registers an `atexit` hook the first time the profile runtime publishes its
+   VMO, and each test process writes its own profile at exit:
+   `__llvm_profile_write_buffer` serialises the section counters into
+   `/tmp/llvm-profile/profile.profraw`, and, if that file already exists,
+   `__llvm_profile_merge_from_buffer` folds the earlier counts into the live ones
+   first. `-Zpanic_abort_tests` runs each `#[test]` in its own subprocess, so a
+   test binary produces one profile per test — `fxfs_lib_test` produces 243 — and
+   the merge collapses them into a single file of a few kilobytes rather than
+   megabytes of profiles crossing a serial console.
+
+   `std_runtime` also shims what the runtime's startup constructor needs from
+   this kernel: `_zx_vmo_create` drops the `ZX_VMO_RESIZABLE` option the 2018
+   kernel rejects, and the `__sanitizer_publish_data` wrapper renames each
+   published VMO so per-process profiles do not collide. Both are wired with
+   `-Wl,--wrap` from `//build/config/rust:coverage`.
+
+   A test that aborts without running its `atexit` handlers leaves no profile.
+   Upstream's continuous mode does survive that; this does not.
+
+3. **Off-target delivery** — `/system/bin/profile_dump`
+   (`//garnet/bin/coverage/profile_dump`, packaged only when `rust_coverage` is
+   set) prints each profile on the console, framed and base64 encoded:
+
+   ```
+   ===PROFILE-BEGIN <name> <byte-count> <crc32>===
+   <base64, 76 columns>
+   ===PROFILE-END===
+   ```
+
+   The byte count and CRC-32 are what make a lossy console safe to use: a
+   profile that arrives short or damaged is reported as an error, because it
+   would otherwise read as missing coverage. `profile_dump --reset` clears the
+   directory before a run, and a dumped profile is unlinked as it leaves.
+
+4. **Host reporting** — `fx coverage` (`scripts/devshell/coverage` and
+   `scripts/devshell/lib/coverage.py`) boots venus through the same
+   `VenusSerialBackend` that `fx ci-run` uses, runs each test on the HEE serial
+   console, decodes the frames, and runs `llvm-profdata` / `llvm-cov` from the
+   in-tree `rust-modern` and `clang-modern` toolchains against the unstripped
+   binaries under the build directory's `obj/`.
 
 ## Usage
 
+An instrumented build belongs in its own build directory: the one that gates CI
+must stay uninstrumented.
+
 ```sh
-# 1. Build an instrumented image.
-fx set garnet-x64 --args 'rust_coverage=true'
-fx build-zircon && fx build      # (or: ninja -C out/garnet-x64)
+# 1. Configure and build an instrumented image.
+fx set-venus venus-ci --tee nebula out/venus-ci-cov --args 'rust_coverage=true'
+fx --config .config-cov build
 
-# 2. Boot it (leave this running).
-fx run -k -n
-
-# 3. From another shell, collect coverage for one or more test binaries.
-fx coverage --html /tmp/cov interval_tree_lib_test async_utils_lib_test
+# 2. Collect coverage. This boots venus itself and shuts it down afterwards.
+fx --config .config-cov coverage interval_tree_lib_test
+fx --config .config-cov coverage --html out/venus-ci-cov/arm64/coverage/html \
+  vfs_lib_test fxfs_lib_test
 ```
 
-`<test>` is the binary name as installed under `/system/test/rust`. `fx coverage`
-clears the sink, runs each test, harvests every profile it leaves, merges them,
-and prints an `llvm-cov` report against the unstripped binaries under
-`out/garnet-x64/obj`. `--html <dir>` also writes an HTML report tree. The merged
-profile is left at `<build-dir>/coverage/coverage.profdata`.
+`fx coverage --list` prints the test binaries the image carries. Each is named
+as it is installed under `/system/test/rust`. Profiles, per-test `.profdata`,
+console logs and reports land in `<build-dir>/coverage/`.
+
+Useful options: `--timeout` (seconds for one test binary; an instrumented
+`--test-threads=1` run takes far longer than the same test under CI),
+`--test-args` (default `--test-threads=1`), `--output-dir`, and `--html`.
+
+The exit status is 0 when everything was collected and every test passed, 2 when
+a test failed (the coverage is still reported), and 1 when a profile could not be
+collected.
 
 ## Notes
 
 - Coverage is global: `//build/config/rust:coverage` is applied to every
   `rustc_library` and `rustc_binary` unit test, so no per-crate opt-in is needed.
-- `fx coverage` does not boot QEMU; boot it yourself with `fx run -k -n` first.
-- Coverage is captured even from a test that aborts or panics, because the
-  counters live in a VMO the runtime publishes before the test runs.
+- `--test-threads=1` is not just for speed of the merge: the merge file has no
+  lock, and memfs has no `flock`, so two test processes finishing at once would
+  race.
+- `fx coverage` binds the same serial ports as `fx ci-run` (54320-54322). An
+  interactive `fx run-venus` or a CI run holding them makes it fail to start.
+- The decoder is covered by a host self-test,
+  `scripts/devshell/tests/coverage_decode_test.py`, which runs in CI as
+  `ci.selftest.coverage_decode`.

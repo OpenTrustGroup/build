@@ -87,15 +87,24 @@ config("panic_abort") {
 # provided by rustc's own profiler_builtins, so no extra runtime is linked here.
 config("coverage") {
   if (rust_coverage && current_os == "fuchsia") {
-    # Fuchsia's native continuous-mode delivery: the profile runtime relocates
-    # the live counters into a VMO it maps and publishes from a startup
-    # constructor, so coverage survives a test that aborts. The runtime uses
-    # modern zircon syscall ABIs, so std_runtime shims the one this kernel
-    # spells differently (_zx_vmo_create options) and renames each published VMO
-    # so per-process profiles do not collide; see std_runtime.rs.
+    # The profile runtime still creates and publishes its counter VMO from a
+    # startup constructor, using modern zircon syscall ABIs, so std_runtime
+    # shims the one this kernel spells differently (_zx_vmo_create options) and
+    # renames each published VMO so per-process profiles do not collide; see
+    # std_runtime.rs.
+    #
+    # Fuchsia is the one target LLVM turns runtime counter relocation on for by
+    # default, which is what upstream's continuous mode relies on: the live
+    # counters are then written through a bias into the VMO the profile runtime
+    # publishes. On this target that VMO goes nowhere, because the tests run
+    # from the console shell, whose loader service discards a published data
+    # sink -- so the counters would be lost and every run would report 0%.
+    # Turning relocation off keeps them in the binary's __llvm_prf_cnts section,
+    # where the profile runtime's buffer and merge APIs can reach them, and
+    # std_runtime writes the profile out at exit for `fx coverage` to collect.
     rustflags = [
       "-Cinstrument-coverage",
-      "-Cllvm-args=-runtime-counter-relocation=true",
+      "-Cllvm-args=-runtime-counter-relocation=false",
       "-Clink-arg=-Wl,--wrap=_zx_vmo_create",
       "-Clink-arg=-Wl,--wrap=__sanitizer_publish_data",
     ]
