@@ -122,6 +122,7 @@ genrule(
         "@scripts//:libkms",
         "@scripts//:guest_test_inittab",
         "@scripts//:guest_test_console",
+        "@scripts//:guest_test_mount",
         "@hee//:all",
         "@hee//:ROOT",
         "@fuchsia_out//:all",
@@ -238,14 +239,17 @@ file /lib/libcrypto.so.1.1 $${LIB_OPENSSL_OUT_DIR}/lib/libcrypto.so 755 0 0
 slink /lib/libcrypto.so /lib/libcrypto.so.1.1 755 0 0
 slink /lib/libvmm.so /data/libvmm.so 755 0 0
 # The guest side of the host guest tests: an inittab that hands the console to a
-# wrapper announcing the shell is ready, plus the test programs the host drives
-# over that console. /test_utils is the path LINUX_TEST_UTIL_DIR names in
-# //garnet/bin/guest/tests/lib. The programs are built by the linux_arm64 guest
-# toolchain in the GN build, so that build has to run before this one.
+# wrapper announcing the shell is ready, the script it runs to mount the test
+# programs, and the directory they are mounted on. /test_utils is the path
+# LINUX_TEST_UTIL_DIR names in //garnet/bin/guest/tests/lib. The programs
+# themselves are not here: they are packed into a romfs disk by
+# //garnet/bin/guest/sos and attached to the guest that asks for one, so this
+# archive -- which every guest of every venue unpacks into its memory -- does
+# not carry twenty megabytes of them.
 dir /test_utils 755 0 0
 file /etc/inittab.guest_test $$(realpath $(location @scripts//:guest_test_inittab)) 644 0 0
 file /bin/guest_test_console $$(realpath $(location @scripts//:guest_test_console)) 755 0 0
-file /test_utils/virtio_vsock_test_util $${FUCHSIA_OUT}/linux_arm64/virtio_vsock_test_util 755 0 0
+file /bin/mount_test_utils $$(realpath $(location @scripts//:guest_test_mount)) 755 0 0
 # filelist-tee-common /end
 EOF
 
