@@ -156,6 +156,7 @@ template("rustc_binary") {
     } else {
       _std_rustflags = [
         "-Clink-arg=" + rebase_path(_runtime_object, root_build_dir),
+        "-Clink-arg=-Wl,--wrap=zx_cprng_draw",
         "-Clink-arg=-Wl,--wrap=zx_futex_wait",
         "-Clink-arg=-Wl,--wrap=zx_object_get_info",
         "-Clink-arg=-llaunchpad",
@@ -249,6 +250,7 @@ template("rustc_binary") {
         "--test",
         "-Zpanic_abort_tests",
         "-Clink-arg=" + rebase_path(_test_runtime_object, root_build_dir),
+        "-Clink-arg=-Wl,--wrap=zx_cprng_draw",
         "-Clink-arg=-Wl,--wrap=zx_futex_wait",
         "-Clink-arg=-Wl,--wrap=zx_object_get_info",
         "-Clink-arg=-llaunchpad",
