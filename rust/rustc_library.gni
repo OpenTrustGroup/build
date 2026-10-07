@@ -216,10 +216,15 @@ template("rustc_library") {
         crate_root = _crate_root
         sources = invoker.sources
         configs = []
+
+        # Assigning configs outright discards the variant's configs, which are
+        # how select_variant reaches a target, so append them last as
+        # rustc_binary.gni does. Without them an asan-selected unit test builds
+        # uninstrumented and runs with no shadow.
         configs = _configs + [
                     "//build/config/rust:fuchsia_bin_link",
                     "//build/config/rust:coverage",
-                  ] + _extra_configs
+                  ] + _extra_configs + toolchain_variant.configs
         rustflags = _test_rustflags
         deps = _test_deps + [
                  ":$_test_runtime_target",

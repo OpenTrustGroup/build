@@ -852,6 +852,21 @@ template("variant_target") {
       outputs = [
         "$root_out_dir/$full_output_name",
       ]
+
+      # A target that writes into its own target_out_dir rather than
+      # root_out_dir (the rust unit-test and binary templates do) is copied
+      # between the same directories in the two toolchains instead.
+      if (defined(target_invoker.output_dir) &&
+          target_invoker.output_dir == target_out_dir) {
+        sources = []
+        sources = [
+          get_label_info(deps[0], "target_out_dir") + "/$full_output_name",
+        ]
+        outputs = []
+        outputs = [
+          "$target_out_dir/$full_output_name",
+        ]
+      }
     }
 
     # In the host toolchain, make a symlink rather than a hard link
