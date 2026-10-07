@@ -322,9 +322,19 @@ def strip_binary_manifest(manifest, stripped_dir, examined):
             if os.path.exists(dir):
                 os.remove(dir)
             os.makedirs(dir)
-        if os.path.exists(stripped):
-          os.remove(stripped)
-        info.strip(stripped)
+        # Strip to a name of our own and rename it into place. Several
+        # finalize_manifests actions run at once and share stripped_dir, and
+        # the same binary lands at the same path from each of them; removing
+        # the file and writing it in place left a window in which another
+        # action's reader -- system_package.py's pm, for one -- found it
+        # missing or half written ("open stripped/...: no such file or
+        # directory"). rename() replaces the file atomically, so a reader sees
+        # the old copy or the new one, both complete and identical.
+        tmp = '%s.tmp.%d' % (stripped, os.getpid())
+        if os.path.exists(tmp):
+          os.remove(tmp)
+        info.strip(tmp)
+        os.rename(tmp, stripped)
         info = binary_info(stripped)
         assert info, ("Stripped file '%s' for '%s' is invalid" %
                       (stripped, debug.filename))
