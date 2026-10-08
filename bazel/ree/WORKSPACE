@@ -1,11 +1,10 @@
 #workspace(name = "ree")
 
-load("@bazel_tools//tools/build_defs/repo:git.bzl", "git_repository")
-
-git_repository(
+# Checked out by jiri at third_party/rules_nbl, like every other repository
+# here, rather than fetched by bazel from a Gerrit at build time.
+local_repository(
     name = "io_bazel_rules_nbl",
-    branch = "nebula",
-    remote = "http://gerrit/bazel/rules_nbl",
+    path = "../../third_party/rules_nbl",
 )
 
 load(
