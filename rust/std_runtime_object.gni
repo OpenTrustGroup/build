@@ -21,6 +21,13 @@ template("std_runtime_object") {
   _rustc = "${modern_rustc_prefix}/rustc"
   _output = "$target_out_dir/$target_name.o"
 
+  # A plain object carries no bitcode, so it is emitted beside it: the object
+  # defines the __wrap_ shims that zx_abi_ir_check.py compares with the calls
+  # they intercept. Unlike rust_bin, it can share the run: the object goes to
+  # one explicit path, so it is a single codegen unit either way, and its code
+  # is the same with or without the bitcode.
+  _bitcode = "$_output.bc"
+
   action(target_name) {
     forward_variables_from(invoker,
                            [
@@ -29,7 +36,10 @@ template("std_runtime_object") {
                            ])
     script = "//build/rust/modern_rustc.py"
     sources = [ _source ]
-    outputs = [ _output ]
+    outputs = [
+      _output,
+      _bitcode,
+    ]
 
     inputs = [ _rustc ]
     if (defined(modern_rust_toolchain_version_files)) {
@@ -93,7 +103,7 @@ template("std_runtime_object") {
 
     args += [
       "--emit",
-      "obj",
+      "obj,llvm-bc=" + rebase_path(_bitcode, root_build_dir),
       "--",
       rebase_path(_source, root_build_dir),
     ]

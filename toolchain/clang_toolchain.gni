@@ -330,10 +330,23 @@ template("clang_toolchain") {
       default_output_extension = ".so"
     }
 
+    # A binary's own crate has no rlib to carry its bitcode, so it keeps the
+    # bitcode of each codegen unit in {{output}}.abi for zx_abi_ir_check.py,
+    # which checks every zx_* call the compiler emitted against this tree's
+    # kernel. -C save-temps keeps the bitcode the build already makes, without
+    # a second compile and without changing the binary. rustc writes it, and
+    # temporary directories, beside its -o path, so the crate is built inside
+    # {{output}}.abi: the binary is moved out, the depfile names it again, and
+    # only the *.rcgu.bc files kept. The "done" stamp marks them complete.
     tool("rust_bin") {
       depfile = "{{output}}.d"
-      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      _abi = "{{output}}.abi"
+      _built = "$_abi/{{target_output_name}}{{output_extension}}"
+      command = "rm -rf $_abi && mkdir $_abi && {{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -C save-temps -o $_built {{rustdeps}} {{externs}} && mv $_built {{output}} && sed -i -e 's|^$_built:|{{output}}:|' $depfile && find $_abi -mindepth 1 -maxdepth 1 ! -name '*.rcgu.bc' -exec rm -rf {} + && touch $_abi/done"
       description = "RUST {{output}}"
+      # The .abi directory is not declared: ninja 1.8.2 cannot record depfile
+      # deps for an edge with two outputs. It is rebuilt with the binary, and
+      # the check runs after the build rather than as a ninja edge reading it.
       outputs = [ "{{output_dir}}/{{target_output_name}}{{output_extension}}" ]
       default_output_dir = "{{root_out_dir}}"
     }
