@@ -185,10 +185,11 @@ def copy_packages(nebula_home: str, buildroot_home: str,
       'final_package_manifest',
   ]
 
+  # Copies: the package entries appended below must not leak into a later call.
   if zircon_project == 'venus-hee':
-    artifacts = default_artifacts
+    artifacts = list(default_artifacts)
   elif zircon_project == 'venus-tee':
-    artifacts = default_artifacts_tee
+    artifacts = list(default_artifacts_tee)
 
   cur_cwd = os.getcwd()
   nebula_cwd = os.path.join(nebula_home, 'out/' + zircon_project + '/arm64')
@@ -218,7 +219,7 @@ def copy_packages(nebula_home: str, buildroot_home: str,
 
 
 def buildroot_initialize(nebula_home: str, buildroot_home: str,
-                         packages_home: str) -> None:
+                         packages_home: str, zircon_projects: list) -> None:
   assert os.path.exists(nebula_home)
   assert os.path.exists(packages_home)
 
@@ -257,8 +258,8 @@ def buildroot_initialize(nebula_home: str, buildroot_home: str,
                             buildroot_home,
                             ignore=ignore_patterns('.*', '*.pyc', '__pycache__'))
 
-  copy_packages(nebula_home, buildroot_home, packages_home, 'venus-hee')
-  copy_packages(nebula_home, buildroot_home, packages_home, 'venus-tee')
+  for zircon_project in zircon_projects:
+    copy_packages(nebula_home, buildroot_home, packages_home, zircon_project)
 
 
 
@@ -273,15 +274,30 @@ def parse_args():
   parser.add_argument('--packages-home',
                       required=True,
                       help='a path to folder containing buildroot packages')
+  parser.add_argument('--zircon-projects',
+                      default='venus-hee,venus-tee',
+                      help='comma-separated projects to export; each must be built')
 
   return parser.parse_args()
+
+
+ZIRCON_PROJECTS = ('venus-hee', 'venus-tee')
 
 
 def main():
   args = parse_args()
 
+  projects = []
+  for project in (p.strip() for p in args.zircon_projects.split(',')):
+    if project and project not in projects:
+      projects.append(project)
+  unknown = [p for p in projects if p not in ZIRCON_PROJECTS]
+  if not projects or unknown:
+    raise SystemExit('--zircon-projects: expected some of %s, got %r' %
+                     (', '.join(ZIRCON_PROJECTS), args.zircon_projects))
+
   buildroot_initialize(args.nebula_home, args.buildroot_home,
-                       args.packages_home)
+                       args.packages_home, projects)
 
 
 if __name__ == '__main__':
