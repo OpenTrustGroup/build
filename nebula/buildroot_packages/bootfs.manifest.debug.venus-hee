@@ -21,8 +21,6 @@
 {core}driver/console.so=out/build-zircon/build-venus-hee/system/dev/misc/console/libconsole.so.strip
 {core}driver/cpufreq.so=out/build-zircon/build-venus-hee/system/dev/misc/cpufreq/libcpufreq.so.strip
 {core}driver/dmctl.so=out/build-zircon/build-venus-hee/system/core/devmgr.dmctl/libdevmgr.dmctl.so.strip
-{core}driver/platform-bus.proxy.so=out/build-zircon/build-venus-hee/system/dev/bus/platform.proxy/libplatform.proxy.so.strip
-{core}driver/platform-bus.so=out/build-zircon/build-venus-hee/system/dev/bus/platform/libplatform.so.strip
 {core}driver/sysinfo.so=out/build-zircon/build-venus-hee/system/dev/misc/sysinfo/libsysinfo.so.strip
 {core}driver/ktrace.so=out/build-zircon/build-venus-hee/system/dev/misc/ktrace/libktrace.so.strip
 {libs}lib/ld.so.1=out/build-zircon/build-venus-hee/system/ulib/c/libc.so.strip

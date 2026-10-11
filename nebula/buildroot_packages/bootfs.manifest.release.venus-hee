@@ -5,8 +5,6 @@
 {core}bin/storage=out/build-zircon-release/build-venus-hee/trusty/app/storage/storage.elf.strip
 {core}driver/builtin.so=out/build-zircon-release/build-venus-hee/system/dev/misc/builtin/libbuiltin.so.strip
 {core}driver/dmctl.so=out/build-zircon-release/build-venus-hee/system/core/devmgr.dmctl/libdevmgr.dmctl.so.strip
-{core}driver/platform-bus.proxy.so=out/build-zircon-release/build-venus-hee/system/dev/bus/platform.proxy/libplatform.proxy.so.strip
-{core}driver/platform-bus.so=out/build-zircon-release/build-venus-hee/system/dev/bus/platform/libplatform.so.strip
 {libs}lib/ld.so.1=out/build-zircon-release/build-venus-hee/system/ulib/c/libc.so.strip
 {libs}lib/libasync-default.so=out/build-zircon-release/build-venus-hee/system/ulib/async.default/libasync.default.so.strip
 {libs}lib/libbitmap.so=out/build-zircon-release/build-venus-hee/system/ulib/bitmap/libbitmap.so.strip
