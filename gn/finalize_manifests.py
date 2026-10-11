@@ -34,6 +34,7 @@ asan versions of the toolchain/Zircon libraries.
 
 from collections import namedtuple
 import argparse
+import filecmp
 import fnmatch
 import itertools
 import manifest
@@ -334,7 +335,17 @@ def strip_binary_manifest(manifest, stripped_dir, examined):
         if os.path.exists(tmp):
           os.remove(tmp)
         info.strip(tmp)
-        os.rename(tmp, stripped)
+        # Each of those actions records the stripped file in its depfile, so
+        # replacing a copy whose content has not changed would make it newer
+        # than the outputs of the action that wrote it first, leaving that
+        # action dirty for the next build, and so on forever. Compare content
+        # rather than mtimes: a source swapped for a different file with an
+        # older mtime still has to reach the image.
+        if (os.path.exists(stripped) and
+                filecmp.cmp(tmp, stripped, shallow=False)):
+            os.remove(tmp)
+        else:
+            os.rename(tmp, stripped)
         info = binary_info(stripped)
         assert info, ("Stripped file '%s' for '%s' is invalid" %
                       (stripped, debug.filename))
