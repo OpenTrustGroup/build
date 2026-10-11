@@ -285,6 +285,13 @@ template("clang_toolchain") {
       description = copy_description
     }
 
+    # rustc writes "# env-dep:NAME=value" lines into its dep-info. ninja 1.8.2
+    # has no comment syntax there and records each as the path of an input
+    # that never exists, so every crate that reads an environment variable
+    # rebuilds on every run. The variables come from {{rustenv}}, which is part
+    # of the command, so a change to one already reruns the command.
+    rust_depfile_fixup = "sed -i -e '/^#/d' {{output}}.d"
+
     # GN-native Rust tools. These reproduce the modern_rustc action shim's rustc
     # invocation, but let GN synthesize the dependency flags: {{externs}}
     # expands to the --extern crate=path list and {{rustdeps}} to the
@@ -294,7 +301,7 @@ template("clang_toolchain") {
     # install), so no explicit --sysroot is passed, matching the shim.
     tool("rust_rlib") {
       depfile = "{{output}}.d"
-      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}} && $rust_depfile_fixup"
       description = "RUST {{output}}"
 
       # Use a literal "lib" prefix rather than output_prefix: GN suppresses
@@ -309,7 +316,7 @@ template("clang_toolchain") {
 
     tool("rust_staticlib") {
       depfile = "{{output}}.d"
-      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}} && $rust_depfile_fixup"
       description = "RUST {{output}}"
       outputs = [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
       default_output_dir = "{{target_out_dir}}"
@@ -318,7 +325,7 @@ template("clang_toolchain") {
 
     tool("rust_macro") {
       depfile = "{{output}}.d"
-      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} --extern proc_macro {{rustdeps}} {{externs}}"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} --extern proc_macro {{rustdeps}} {{externs}} && $rust_depfile_fixup"
       description = "RUST {{output}}"
       outputs =
           [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
@@ -342,7 +349,7 @@ template("clang_toolchain") {
       depfile = "{{output}}.d"
       _abi = "{{output}}.abi"
       _built = "$_abi/{{target_output_name}}{{output_extension}}"
-      command = "rm -rf $_abi && mkdir $_abi && {{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -C save-temps -o $_built {{rustdeps}} {{externs}} && mv $_built {{output}} && sed -i -e 's|^$_built:|{{output}}:|' $depfile && find $_abi -mindepth 1 -maxdepth 1 ! -name '*.rcgu.bc' -exec rm -rf {} + && touch $_abi/done"
+      command = "rm -rf $_abi && mkdir $_abi && {{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -C save-temps -o $_built {{rustdeps}} {{externs}} && mv $_built {{output}} && sed -i -e 's|^$_built:|{{output}}:|' -e '/^#/d' $depfile && find $_abi -mindepth 1 -maxdepth 1 ! -name '*.rcgu.bc' -exec rm -rf {} + && touch $_abi/done"
       description = "RUST {{output}}"
       # The .abi directory is not declared: ninja 1.8.2 cannot record depfile
       # deps for an edge with two outputs. It is rebuilt with the binary, and
@@ -353,7 +360,7 @@ template("clang_toolchain") {
 
     tool("rust_dylib") {
       depfile = "{{output}}.d"
-      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}} && $rust_depfile_fixup"
       description = "RUST {{output}}"
       outputs =
           [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
@@ -363,7 +370,7 @@ template("clang_toolchain") {
 
     tool("rust_cdylib") {
       depfile = "{{output}}.d"
-      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}}"
+      command = "{{rustenv}} $rustc --crate-name {{crate_name}} {{source}} --crate-type {{crate_type}} --emit=dep-info=$depfile,link -Zdep-info-omit-d-target {{rustflags}} -o {{output}} {{rustdeps}} {{externs}} && $rust_depfile_fixup"
       description = "RUST {{output}}"
       outputs =
           [ "{{output_dir}}/lib{{target_output_name}}{{output_extension}}" ]
