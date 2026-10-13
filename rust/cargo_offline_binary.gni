@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Copyright 2026 Open Trust Group. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//build/config/sysroot.gni")
+import("//build/rust/modern_toolchain.gni")
+
+# Builds one binary of a self-contained Cargo workspace with
+# `cargo build --offline`, for an aarch64 Linux guest.
+#
+# This is for a third-party application too large to convert crate by crate
+# into GN targets: the workspace keeps its own Cargo.lock and a vendored crate
+# directory, and Cargo resolves everything from that directory. The binary is
+# linked the way //build/config/rust:linux_bin_link links guest binaries:
+# fully static against the guest glibc sysroot, with the in-tree clang and lld.
+#
+# The output is "$target_out_dir/<bin>". Cargo's dep-info becomes the action's
+# depfile, so editing any Rust source the binary uses rebuilds it.
+#
+# Parameters
+#
+#   manifest (required)
+#     The workspace's Cargo.toml.
+#
+#   vendor_dir (required)
+#     The directory of vendored crates that replaces crates.io.
+#
+#   bin (optional, default: target_name)
+#     The Cargo binary target to build.
+#
+#   cargo_args (optional)
+#     Further arguments for `cargo build`, such as feature selection.
+#
+#   cargo_env (optional)
+#     "KEY=VALUE" strings set in Cargo's environment.
+#
+#   deps, testonly, visibility
+template("cargo_offline_binary") {
+  assert(defined(invoker.manifest), "manifest is required")
+  assert(defined(invoker.vendor_dir), "vendor_dir is required")
+
+  _bin = target_name
+  if (defined(invoker.bin)) {
+    _bin = invoker.bin
+  }
+  _output = "$target_out_dir/$_bin"
+  _work_dir = "$target_gen_dir/$target_name.cargo"
+  _rust_target = "aarch64-unknown-linux-gnu"
+
+  action(target_name) {
+    forward_variables_from(invoker,
+                           [
+                             "deps",
+                             "testonly",
+                             "visibility",
+                           ])
+    script = "//build/rust/cargo_offline_build.py"
+    inputs = [
+      invoker.manifest,
+      get_path_info(invoker.manifest, "dir") + "/Cargo.lock",
+    ]
+    outputs = [
+      _output,
+    ]
+    depfile = "$target_gen_dir/$target_name.d"
+
+    args = [
+      "--cargo",
+      rebase_path("$modern_rustc_prefix/cargo", root_build_dir),
+      "--rustc",
+      rebase_path("$modern_rustc_prefix/rustc", root_build_dir),
+      "--manifest-path",
+      rebase_path(invoker.manifest, root_build_dir),
+      "--vendor-dir",
+      rebase_path(invoker.vendor_dir, root_build_dir),
+      "--target",
+      _rust_target,
+      "--bin",
+      _bin,
+      "--work-dir",
+      rebase_path(_work_dir, root_build_dir),
+      "--output",
+      rebase_path(_output, root_build_dir),
+      "--depfile",
+      rebase_path(depfile, root_build_dir),
+      "--linker",
+      rebase_path("$modern_rust_clang_prefix/bin/clang", root_build_dir),
+
+      # The same link as //build/config/rust:linux_bin_link: a fully static,
+      # stripped binary against the guest glibc sysroot, through lld.
+      "--rustflag=-Ctarget-feature=+crt-static",
+      "--rustflag=-Cstrip=symbols",
+      "--rustflag=-Clink-arg=--target=$_rust_target",
+      "--rustflag=-Clink-arg=--sysroot=" + rebase_path(guest_linux_sysroot),
+      "--rustflag=-Clink-arg=-L" + rebase_path(guest_linux_libgcc_dir),
+      "--rustflag=-Clink-arg=-fuse-ld=lld",
+      "--rustflag=-Clink-arg=-Wl,--allow-multiple-definition",
+    ]
+    if (defined(invoker.cargo_env)) {
+      foreach(item, invoker.cargo_env) {
+        args += [ "--env=$item" ]
+      }
+    }
+    if (defined(invoker.cargo_args)) {
+      args += [ "--" ] + invoker.cargo_args
+    }
+  }
+}

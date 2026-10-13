@@ -11,14 +11,6 @@ import("//build/rust/modern_toolchain.gni")
 # rust_proc_macro, rust_binary), carrying the Fuchsia target triple, panic
 # strategy, and edition so native rust targets compile with the right flags.
 
-declare_args() {
-  # The directory holding libgcc and libgcc_eh for a guest-linux target
-  # toolchain. Like guest_linux_sysroot in //build/config/sysroot.gni, this
-  # tracks LINARO_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config.
-  guest_linux_libgcc_dir =
-      "//prebuilts/gcc-linaro-7.5.0-2019.12/lib/gcc/aarch64-linux-gnu/7.5.0"
-}
-
 config("edition_2021") {
   rustflags = [ "--edition=2021" ]
 }

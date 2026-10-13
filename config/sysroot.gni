@@ -10,6 +10,12 @@ declare_args() {
   # LINARO_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config, which is the same
   # sysroot //scripts/devshell/bazel-ree hands clang for the REE cross build.
   guest_linux_sysroot = "//prebuilts/gcc-linaro-7.5.0-2019.12/aarch64-linux-gnu/libc"
+
+  # The directory holding libgcc and libgcc_eh for a guest-linux target
+  # toolchain. Like guest_linux_sysroot, this tracks
+  # LINARO_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config.
+  guest_linux_libgcc_dir =
+      "//prebuilts/gcc-linaro-7.5.0-2019.12/lib/gcc/aarch64-linux-gnu/7.5.0"
 }
 
 if (current_os == target_os && target_sysroot != "") {
