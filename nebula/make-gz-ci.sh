@@ -1,0 +1,212 @@
+#!/bin/bash
+# Copyright 2026 Open Trust Group. All rights reserved.
+#
+# Turn a built venus-ci tree into the signed gz-ci image the MT8668 lab board's
+# CI boot stack loads from yocto_system_b (OT-267).
+#
+# venus-ci has no grpower product, so the middle images make-bsp-gz.sh gets from
+# `gr-android.py buildroot export_nebula_images` are made here with the tree's
+# own mkbootfs, the way build/bootfs/BUILD.gn makes the qemu-virt ones, with two
+# board differences:
+#   - the board's MDI (mtkv8-mdi.bin) instead of qemu's;
+#   - the board's kernel command line (grpower's mtk8668 cmdline.txt) instead
+#     of the qemu-virt one, which only places QEMU's display and touch devices.
+# venus-ci's feature set (build/bootfs/features-venus-ci.dts: the pci bus with
+# virtio block, console, rng and vsock) is not packed as the separate
+# bootdata-features item the qemu combo carries. On the board the BSP's dtb is
+# already a DEVICETREE item; boot-shim and sysinfo read the first one and the
+# kernel the last, so a second item would hide the features from sysinfo and
+# replace the kernel's devicetree. The same nodes are enabled in the board dts
+# instead, in this script's copy of the gz kit, together with what the board
+# needs to run venus-ci (see the fragment below). The kit then packs (adding
+# that dtb, patch.system and the PLID) and the BSP signing kit signs, as for
+# the venus-hee gz. The signer only knows the image as gz.img, so its mkimage
+# name stays "gz". Nothing outside the output directory is modified.
+#
+# Run from the root of a nebula tree where `fx set-venus venus-ci` and a build
+# of zircon (debug and release) and garnet have completed.
+
+set -eo pipefail; [[ "${TRACE}" ]] && set -x
+
+usage() {
+  cat >&2 <<EOF
+usage: $0 --gz-kit DIR --sign-kit DIR --bsp-project NAME --board-cmdline FILE -o OUT_DIR
+          [--feat-ufs] [--python3 PATH] [--sign-platform NAME] [--sign-env-cfg FILE]
+
+  --gz-kit         the BSP's hypervisor prebuilt directory, containing build-gz.sh
+  --sign-kit       the BSP's sign-image_v2 directory
+  --bsp-project    BSP project passed to build-gz.sh and the signer (e.g. auto8668p1_64_sos)
+  --board-cmdline  the board's kernel command line (grpower
+                   vendor/product/mtk8668/buildroot_packages/cmdline.txt)
+  -o               output directory: gz-ci.img and gz-ci-rel.img, signed, plus unsigned/
+  --feat-ufs       also enable feat_ufs, which lets vmm offer guests virtio-rpmb
+  --python3        Python 3.12 for the signing kit, which ships only 3.12 bytecode
+                   (default: python3)
+  --sign-platform  signer platform (default: mt6881)
+  --sign-env-cfg   signer config inside the kit (default: env_3072.cfg)
+EOF
+  exit 1
+}
+
+PYTHON3=python3
+SIGN_PLATFORM=mt6881
+SIGN_ENV_CFG=env_3072.cfg
+FEAT_UFS=
+
+while [[ $# -ne 0 ]]; do
+  case "$1" in
+    --gz-kit) GZ_KIT="$(realpath "$2")"; shift ;;
+    --sign-kit) SIGN_KIT="$(realpath "$2")"; shift ;;
+    --bsp-project) BSP_PROJECT="$2"; shift ;;
+    --board-cmdline) BOARD_CMDLINE="$(realpath "$2")"; shift ;;
+    -o) OUT_DIR="$(realpath -m "$2")"; shift ;;
+    --feat-ufs) FEAT_UFS=1 ;;
+    --python3) PYTHON3="$2"; shift ;;
+    --sign-platform) SIGN_PLATFORM="$2"; shift ;;
+    --sign-env-cfg) SIGN_ENV_CFG="$2"; shift ;;
+    *) usage ;;
+  esac
+  shift
+done
+[[ -n "${GZ_KIT}" && -n "${SIGN_KIT}" && -n "${BSP_PROJECT}" && -n "${BOARD_CMDLINE}" &&
+   -n "${OUT_DIR}" ]] || usage
+
+readonly NEBULA_DIR="$(pwd)"
+readonly GN_OUT="${NEBULA_DIR}/out/arm64"
+readonly ZIRCON_OUT="${NEBULA_DIR}/out/build-zircon/build-venus-ci"
+readonly ZIRCON_REL_OUT="${NEBULA_DIR}/out/build-zircon-release/build-venus-ci"
+readonly MKBOOTFS="${NEBULA_DIR}/out/build-zircon/tools/mkbootfs"
+[[ -f "${NEBULA_DIR}/build/gn/buildroot_initialize.py" ]] || {
+  echo "error: run from the root of a nebula tree" >&2; exit 1; }
+grep -qE '^zircon_project *= *"venus-ci"' "${GN_OUT}/args.gn" 2>/dev/null || {
+  echo "error: ${GN_OUT} is not a venus-ci build" >&2; exit 1; }
+for f in "${MKBOOTFS}" "${ZIRCON_OUT}/zircon.bin" "${ZIRCON_REL_OUT}/zircon.bin"; do
+  [[ -f "${f}" ]] || { echo "error: ${f} not found; build zircon (debug and release)" >&2; exit 1; }
+done
+[[ -x "${GZ_KIT}/build-gz.sh" ]] || { echo "error: ${GZ_KIT}/build-gz.sh not found" >&2; exit 1; }
+[[ -f "${GZ_KIT}/nebula/dts/${BSP_PROJECT}.dts" ]] || {
+  echo "error: ${GZ_KIT}/nebula/dts/${BSP_PROJECT}.dts not found" >&2; exit 1; }
+[[ -f "${SIGN_KIT}/sign_flow.py" ]] || { echo "error: ${SIGN_KIT}/sign_flow.py not found" >&2; exit 1; }
+[[ -f "${BOARD_CMDLINE}" ]] || { echo "error: ${BOARD_CMDLINE} not found" >&2; exit 1; }
+"${PYTHON3}" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))' || {
+  echo "error: ${PYTHON3} is not Python 3.12; the signing kit ships only 3.12 bytecode" >&2; exit 1; }
+case "${OUT_DIR}/" in
+  "${NEBULA_DIR}/"*) echo "error: -o must not be inside the nebula tree" >&2; exit 1 ;;
+esac
+# build-gz.sh derives its image directory from the project name the same way.
+readonly IC_NAME="mt${BSP_PROJECT:4:4}"
+
+readonly WORK="${OUT_DIR}/work"
+readonly MARKER="${OUT_DIR}/.make-gz-ci"
+# Only ever delete a previous output of this script, which it marks.
+if [[ -e "${OUT_DIR}" ]]; then
+  if [[ -f "${MARKER}" ]]; then
+    rm -rf "${OUT_DIR}"
+  elif [[ -n "$(ls -A "${OUT_DIR}")" ]]; then
+    echo "error: ${OUT_DIR} is not empty and was not made by this script; refusing to replace it" >&2
+    exit 1
+  fi
+fi
+readonly MIDDLE="${WORK}/middle-images"
+mkdir -p "${MIDDLE}" "${OUT_DIR}/unsigned"
+touch "${MARKER}"
+
+echo "making middle images with mkbootfs"
+# The board command line as a CMDLINE bootdata item (the GN `cmdline` template does the same).
+"${MKBOOTFS}" -o "${WORK}/cmdline_mtk8668.bin" -C "${BOARD_CMDLINE}"
+for variant in "" "-rel"; do
+  # mkbootfs resolves manifest sources against the GN out dir.
+  ( cd "${GN_OUT}" &&
+    "${MKBOOTFS}" -o "${WORK}/boot_bootfs_mtkv8${variant}.bin" --target=boot \
+      "${ZIRCON_OUT}/mtkv8-mdi.bin" "boot.manifest.qemu-virt${variant}" \
+      "cmdline${variant:+.rel}.bin" "${WORK}/cmdline_mtk8668.bin" &&
+    "${MKBOOTFS}" -o "${MIDDLE}/bootdata-fs${variant}.bin" "${WORK}/boot_bootfs_mtkv8${variant}.bin" \
+      "system_bootfs_qemu-virt${variant}.bin" )
+done
+cp "${ZIRCON_OUT}/mtkv8-boot-shim.bin" "${MIDDLE}/boot-shim.bin"
+cp "${ZIRCON_OUT}/zircon.bin" "${MIDDLE}/zircon.bin"
+cp "${ZIRCON_REL_OUT}/mtkv8-boot-shim.bin" "${MIDDLE}/boot-shim-rel.bin"
+cp "${ZIRCON_REL_OUT}/zircon.bin" "${MIDDLE}/zircon-rel.bin"
+
+readonly KIT="${WORK}/gz-kit"
+cp -a "${GZ_KIT}" "${KIT}"
+rm -rf "${KIT}/out"
+cat >> "${KIT}/nebula/dts/${BSP_PROJECT}.dts" <<'DTS'
+
+/* venus-ci (make-gz-ci.sh): the console takes input. In POLL mode the mtk
+ * UART driver never registers its RX interrupt, and getc only reads what that
+ * interrupt queues; production can poll because SOS, not nebula, reads the
+ * console. interrupts = <0 522 4> in mt8668.dtsi: SPI 522 = IRQ 554. */
+&uart {
+    workmode = <2>;
+};
+
+/* venus-ci (make-gz-ci.sh): nebula's own UFS driver (mt8668_ufs.so) binds to
+ * this node, which production leaves disabled. With it the GPT partitions show
+ * up as block devices and fshost mounts nbl_data -- littlefs, shipped empty by
+ * the BSP -- at /data. Every partition's type GUID is the basic-data GUID, which
+ * fshost never formats. */
+&ufshci {
+    status = "okay";
+};
+
+/* venus-ci (make-gz-ci.sh): the feature set of build/bootfs/features-venus-ci.dts. */
+&feat_pci_bus {
+    status = "okay";
+    virtio-rng { };
+};
+
+&feat_pci_virtio_block {
+    status = "okay";
+};
+
+&feat_virtio_console {
+    status = "okay";
+};
+
+&feat_virtio_vsock {
+    status = "okay";
+};
+DTS
+if [[ -n "${FEAT_UFS}" ]]; then
+  # feat_ufs only gates vmm's virtio-rpmb for guests; it does not start the driver.
+  cat >> "${KIT}/nebula/dts/${BSP_PROJECT}.dts" <<'DTS'
+
+&feat_ufs {
+    status = "okay";
+};
+DTS
+fi
+readonly IMAGES="${KIT}/nebula/prebuilt-images-${IC_NAME}"
+mkdir -p "${IMAGES}"
+for variant in "" "-rel"; do
+  for image in boot-shim zircon bootdata-fs; do
+    cp "${MIDDLE}/${image}${variant}.bin" "${IMAGES}/${image}${variant}.bin"
+  done
+done
+
+echo "packing with the BSP's build-gz.sh (${BSP_PROJECT})"
+( cd "${KIT}" && ./build-gz.sh --project "${BSP_PROJECT}" --no-ddk ) > "${WORK}/build-gz.log" 2>&1 || {
+  echo "error: build-gz.sh failed; see ${WORK}/build-gz.log" >&2; exit 1; }
+cp "${KIT}/out/gz.img" "${OUT_DIR}/unsigned/gz-ci.img"
+cp "${KIT}/out/gz-rel.img" "${OUT_DIR}/unsigned/gz-ci-rel.img"
+
+# The signer only knows the image as gz.img, so each variant is signed under
+# that name in turn. PRODUCT_OUT, if set (as in a BSP or Android shell), would
+# redirect the signer's input and output away from this copy of the kit.
+readonly SIGNER="${WORK}/sign-kit"
+cp -a "${SIGN_KIT}" "${SIGNER}"
+for variant in "" "-rel"; do
+  rm -rf "${SIGNER}/unsigned" "${SIGNER}/out"
+  mkdir -p "${SIGNER}/unsigned" "${SIGNER}/out"
+  cp "${OUT_DIR}/unsigned/gz-ci${variant}.img" "${SIGNER}/unsigned/gz.img"
+  echo "signing gz-ci${variant}.img"
+  ( cd "${SIGNER}" && env -u PRODUCT_OUT "${PYTHON3}" sign_flow.py "${SIGN_PLATFORM}" "${BSP_PROJECT}" \
+      -env_cfg "${SIGNER}/${SIGN_ENV_CFG}" -target gz.img ) > "${WORK}/sign${variant}.log" 2>&1 || {
+    echo "error: signing gz-ci${variant}.img failed; see ${WORK}/sign${variant}.log" >&2; exit 1; }
+  cp "${SIGNER}/out/gz-verified.img" "${OUT_DIR}/gz-ci${variant}.img"
+done
+
+( cd "${OUT_DIR}" && sha256sum gz-ci.img gz-ci-rel.img unsigned/gz-ci.img unsigned/gz-ci-rel.img > SHA256SUMS )
+ls -l "${OUT_DIR}"/gz-ci.img "${OUT_DIR}"/gz-ci-rel.img
+echo "done."
