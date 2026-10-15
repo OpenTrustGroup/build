@@ -39,7 +39,8 @@ usage: $0 --gz-kit DIR --sign-kit DIR --bsp-project NAME --board-cmdline FILE -o
   --bsp-project    BSP project passed to build-gz.sh and the signer (e.g. auto8668p1_64_sos)
   --board-cmdline  the board's kernel command line (grpower
                    vendor/product/mtk8668/buildroot_packages/cmdline.txt)
-  -o               output directory: gz-ci.img and gz-ci-rel.img, signed, plus unsigned/
+  -o               output directory: gz-ci.img and gz-ci-rel.img, signed, plus unsigned/,
+                   and nbl_data.img, the guest images for the board's nbl_data partition
   --feat-ufs       refused: feat_ufs (vmm's virtio-rpmb for guests) needs
                    pci-virtio-block, which gz-ci leaves off (see the dts fragment)
   --python3        Python 3.12 for the signing kit, which ships only 3.12 bytecode
@@ -196,22 +197,19 @@ DTS
 # guests run in regions the emulated machine reserves and boot from ramdisks the
 # firmware loads; the board has neither. Here each guest runs in a region LK
 # publishes under /reserved-memory/acrn_guest_memory_info (mem1 for tbox; mem2,
-# from the CI LK, for tbox2), and boots from files this image carries:
-#   /system/data/guest/Image.pad64k        64 KiB of zeros, then the Linux Image
-#   /system/data/guest/filesystem.cpio.gz  the guest rootfs
-# They are in the image, not on a board partition, so a gz-ci is the whole
-# guest test setup and nothing outside it can be stale or unmounted. The pad is
-# there because the linux protocol takes the "kernel" payload's base as the
-# DTB's and enters 0x10000 above it; the dtb payload is loaded after the
-# kernel, over the pad. The table keeps venus-ci's shape -- vmid 1 and vmid 0,
-# no SOS -- since the tests launch by vmid and the manager test expects that.
-# All four files go into patch.system, which build-gz.sh packs before venus-ci's
-# system bootfs, so the two configs replace venus-ci's copies of the same paths.
-# The images add about 80 MB to gz-ci; LK loads the whole gz into nebula's 1 GiB
-# (GZ_NEBULA), so the limit is far off.
-mkdir -p "${KIT}/${BSP_PROJECT}/guest"
-{ head -c 65536 /dev/zero; cat "${GUEST_KERNEL}"; } > "${KIT}/${BSP_PROJECT}/guest/Image.pad64k"
-cp "${GUEST_ROOTFS}" "${KIT}/${BSP_PROJECT}/guest/filesystem.cpio.gz"
+# from the CI LK, for tbox2), and boots from files on /data -- the board's
+# nbl_data partition, littlefs, as in a product:
+#   /data/guest/Image.pad64k        64 KiB of zeros, then the Linux Image
+#   /data/guest/filesystem.cpio.gz  the guest rootfs
+# This script writes them into nbl_data.img, a littlefs image for that
+# partition, and CI writes it with gz-ci on every run, so the guest always
+# matches this build. The pad is there because the linux protocol takes the
+# "kernel" payload's base as the DTB's and enters 0x10000 above it; the dtb
+# payload is loaded after the kernel, over the pad. The table keeps venus-ci's
+# shape -- vmid 1 and vmid 0, no SOS -- since the tests launch by vmid and the
+# manager test expects that. The two configs go into patch.system, which
+# build-gz.sh packs before venus-ci's system bootfs, so they replace
+# venus-ci's copies of the same paths.
 cat > "${KIT}/${BSP_PROJECT}/guest_manager_ci.pb.txt" <<'PB'
 # venus-ci guest table for the MT8668 board (make-gz-ci.sh).
 guest_configs {
@@ -238,13 +236,13 @@ protocol: "linux"
 
 payload {
     name: "kernel",
-    filepath: "/system/data/guest/Image.pad64k";
+    filepath: "/data/guest/Image.pad64k";
     offset: 0x0,
 }
 
 payload {
     name: "rootfs",
-    filepath: "/system/data/guest/filesystem.cpio.gz";
+    filepath: "/data/guest/filesystem.cpio.gz";
     offset: 0x4000000,
 }
 
@@ -262,16 +260,14 @@ PB
 readonly CI_RPROC="${NEBULA_DIR}/garnet/bin/guest/sos/qemu/rproc.pb.txt"
 [[ -f "${CI_RPROC}" ]] || { echo "error: ${CI_RPROC} not found" >&2; exit 1; }
 cp "${CI_RPROC}" "${KIT}/${BSP_PROJECT}/rproc.pb.txt"
-# build-gz.sh writes patch.system.manifest from a fixed list; add the four files
-# after its last entry, in this copy of the kit only.
+# build-gz.sh writes patch.system.manifest from a fixed list; add the two
+# configs after its last entry, in this copy of the kit only.
 readonly PATCH_ANCHOR='data/sos_bootloader.pb.txt=$PROJECT/sos_bootloader.pb.txt'
 grep -qxF "${PATCH_ANCHOR}" "${KIT}/build-gz.sh" || {
   echo "error: ${KIT}/build-gz.sh has no '${PATCH_ANCHOR}' line to add the guest files after" >&2; exit 1; }
 sed -i "\\|^data/sos_bootloader.pb.txt=\\\$PROJECT/sos_bootloader.pb.txt\$|a\\
 data/guest_manager_ci.pb.txt=\$PROJECT/guest_manager_ci.pb.txt\\
-data/tbox_board_bootloader.pb.txt=\$PROJECT/tbox_board_bootloader.pb.txt\\
-data/guest/Image.pad64k=\$PROJECT/guest/Image.pad64k\\
-data/guest/filesystem.cpio.gz=\$PROJECT/guest/filesystem.cpio.gz" "${KIT}/build-gz.sh"
+data/tbox_board_bootloader.pb.txt=\$PROJECT/tbox_board_bootloader.pb.txt" "${KIT}/build-gz.sh"
 
 readonly IMAGES="${KIT}/nebula/prebuilt-images-${IC_NAME}"
 mkdir -p "${IMAGES}"
@@ -303,6 +299,26 @@ for variant in "" "-rel"; do
   cp "${SIGNER}/out/gz-verified.img" "${OUT_DIR}/gz-ci${variant}.img"
 done
 
-( cd "${OUT_DIR}" && sha256sum gz-ci.img gz-ci-rel.img unsigned/gz-ci.img unsigned/gz-ci-rel.img > SHA256SUMS )
-ls -l "${OUT_DIR}"/gz-ci.img "${OUT_DIR}"/gz-ci-rel.img
+# nbl_data.img: the guest images on littlefs, made with build/nebula/mklfs and
+# this tree's littlefs, in the geometry nebula's littlefs server mounts it
+# with -- 4 KiB blocks over the whole partition. NBL_DATA_BLOCKS is nbl_data's
+# size in 4 KiB blocks (1 GiB in the MT8668 3OS layout); a different value
+# makes the server refuse the mount. The image ends after its last used block.
+readonly NBL_DATA_BLOCKS=0x40000
+echo "making nbl_data.img"
+cc -O2 -std=gnu99 -I "${NEBULA_DIR}/third_party/littlefs" -o "${WORK}/mklfs" \
+  "${NEBULA_DIR}/build/nebula/mklfs/mklfs.c" "${NEBULA_DIR}/third_party/littlefs/lfs.c" \
+  "${NEBULA_DIR}/third_party/littlefs/lfs_util.c"
+{ head -c 65536 /dev/zero; cat "${GUEST_KERNEL}"; } > "${WORK}/Image.pad64k"
+"${WORK}/mklfs" make "${OUT_DIR}/nbl_data.img" "${NBL_DATA_BLOCKS}" guest \
+  "${WORK}/Image.pad64k" /guest/Image.pad64k "${GUEST_ROOTFS}" /guest/filesystem.cpio.gz
+for f in Image.pad64k filesystem.cpio.gz; do
+  src="${WORK}/Image.pad64k"; [[ "$f" == filesystem.cpio.gz ]] && src="${GUEST_ROOTFS}"
+  "${WORK}/mklfs" cat "${OUT_DIR}/nbl_data.img" "${NBL_DATA_BLOCKS}" "/guest/$f" | cmp - "$src" || {
+    echo "error: /guest/$f in nbl_data.img does not read back" >&2; exit 1; }
+done
+
+( cd "${OUT_DIR}" && sha256sum gz-ci.img gz-ci-rel.img nbl_data.img unsigned/gz-ci.img \
+    unsigned/gz-ci-rel.img > SHA256SUMS )
+ls -l "${OUT_DIR}"/gz-ci.img "${OUT_DIR}"/gz-ci-rel.img "${OUT_DIR}"/nbl_data.img
 echo "done."
