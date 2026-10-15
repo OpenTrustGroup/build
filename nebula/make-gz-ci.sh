@@ -17,8 +17,9 @@
 # already a DEVICETREE item; boot-shim and sysinfo read the first one and the
 # kernel the last, so a second item would hide the features from sysinfo and
 # replace the kernel's devicetree. The same nodes are enabled in the board dts
-# instead, in this script's copy of the gz kit, together with what the board
-# needs to run venus-ci (see the fragment below). The kit then packs (adding
+# instead -- all but pci-virtio-block, which on the board would hand guests the
+# UFS (see the fragment below) -- in this script's copy of the gz kit, together
+# with what the board needs to run venus-ci. The kit then packs (adding
 # that dtb, patch.system and the PLID) and the BSP signing kit signs, as for
 # the venus-hee gz. The signer only knows the image as gz.img, so its mkimage
 # name stays "gz". Nothing outside the output directory is modified.
@@ -39,7 +40,8 @@ usage: $0 --gz-kit DIR --sign-kit DIR --bsp-project NAME --board-cmdline FILE -o
   --board-cmdline  the board's kernel command line (grpower
                    vendor/product/mtk8668/buildroot_packages/cmdline.txt)
   -o               output directory: gz-ci.img and gz-ci-rel.img, signed, plus unsigned/
-  --feat-ufs       also enable feat_ufs, which lets vmm offer guests virtio-rpmb
+  --feat-ufs       refused: feat_ufs (vmm's virtio-rpmb for guests) needs
+                   pci-virtio-block, which gz-ci leaves off (see the dts fragment)
   --python3        Python 3.12 for the signing kit, which ships only 3.12 bytecode
                    (default: python3)
   --sign-platform  signer platform (default: mt6881)
@@ -51,7 +53,6 @@ EOF
 PYTHON3=python3
 SIGN_PLATFORM=mt6881
 SIGN_ENV_CFG=env_3072.cfg
-FEAT_UFS=
 
 while [[ $# -ne 0 ]]; do
   case "$1" in
@@ -60,7 +61,11 @@ while [[ $# -ne 0 ]]; do
     --bsp-project) BSP_PROJECT="$2"; shift ;;
     --board-cmdline) BOARD_CMDLINE="$(realpath "$2")"; shift ;;
     -o) OUT_DIR="$(realpath -m "$2")"; shift ;;
-    --feat-ufs) FEAT_UFS=1 ;;
+    --feat-ufs)
+      echo "error: --feat-ufs: feat_ufs (virtio-rpmb) requires pci-virtio-block, which" \
+           "gz-ci leaves off because on the board it gives every non-SOS guest UFS LU2" \
+           "read-write; vmm would refuse to start a guest with feat_ufs alone" >&2
+      exit 1 ;;
     --python3) PYTHON3="$2"; shift ;;
     --sign-platform) SIGN_PLATFORM="$2"; shift ;;
     --sign-env-cfg) SIGN_ENV_CFG="$2"; shift ;;
@@ -76,12 +81,18 @@ readonly GN_OUT="${NEBULA_DIR}/out/arm64"
 readonly ZIRCON_OUT="${NEBULA_DIR}/out/build-zircon/build-venus-ci"
 readonly ZIRCON_REL_OUT="${NEBULA_DIR}/out/build-zircon-release/build-venus-ci"
 readonly MKBOOTFS="${NEBULA_DIR}/out/build-zircon/tools/mkbootfs"
+# The tbox Linux guest venus-ci's guest tests boot, as the build leaves it.
+readonly GUEST_KERNEL="${GN_OUT}/linux/Image"
+readonly GUEST_ROOTFS="${NEBULA_DIR}/out/build-linux-rootfs/filesystem.cpio.gz"
 [[ -f "${NEBULA_DIR}/build/gn/buildroot_initialize.py" ]] || {
   echo "error: run from the root of a nebula tree" >&2; exit 1; }
 grep -qE '^zircon_project *= *"venus-ci"' "${GN_OUT}/args.gn" 2>/dev/null || {
   echo "error: ${GN_OUT} is not a venus-ci build" >&2; exit 1; }
 for f in "${MKBOOTFS}" "${ZIRCON_OUT}/zircon.bin" "${ZIRCON_REL_OUT}/zircon.bin"; do
   [[ -f "${f}" ]] || { echo "error: ${f} not found; build zircon (debug and release)" >&2; exit 1; }
+done
+for f in "${GUEST_KERNEL}" "${GUEST_ROOTFS}"; do
+  [[ -f "${f}" ]] || { echo "error: ${f} not found; build venus-ci's guest kernel and rootfs" >&2; exit 1; }
 done
 [[ -x "${GZ_KIT}/build-gz.sh" ]] || { echo "error: ${GZ_KIT}/build-gz.sh not found" >&2; exit 1; }
 [[ -f "${GZ_KIT}/nebula/dts/${BSP_PROJECT}.dts" ]] || {
@@ -150,14 +161,17 @@ cat >> "${KIT}/nebula/dts/${BSP_PROJECT}.dts" <<'DTS'
     status = "okay";
 };
 
-/* venus-ci (make-gz-ci.sh): the feature set of build/bootfs/features-venus-ci.dts. */
+/* venus-ci (make-gz-ci.sh): the feature set of build/bootfs/features-venus-ci.dts,
+ * except pci-virtio-block. On real hardware that feature makes vmm open UFS LUN 2
+ * -- the whole LU holding every production partition -- read-write as a
+ * virtio-block disk for every guest but SOS (InitializePciVirtioBlock in
+ * garnet/bin/guest/vmm.cc). On QEMU vmm never attaches UFS at all (that code is
+ * inside `if (!is_qemu_platform())`), so venus-ci's guest tests have never had a
+ * disk from it. The guests' own block device, test_utils.romfs from
+ * setBlockDevice(), needs only the pci bus (InitializeConfiguredBlockDevices). */
 &feat_pci_bus {
     status = "okay";
     virtio-rng { };
-};
-
-&feat_pci_virtio_block {
-    status = "okay";
 };
 
 &feat_virtio_console {
@@ -167,16 +181,98 @@ cat >> "${KIT}/nebula/dts/${BSP_PROJECT}.dts" <<'DTS'
 &feat_virtio_vsock {
     status = "okay";
 };
-DTS
-if [[ -n "${FEAT_UFS}" ]]; then
-  # feat_ufs only gates vmm's virtio-rpmb for guests; it does not start the driver.
-  cat >> "${KIT}/nebula/dts/${BSP_PROJECT}.dts" <<'DTS'
 
-&feat_ufs {
-    status = "okay";
+/* venus-ci (make-gz-ci.sh): keep nebula's console after a guest starts. The
+ * board dts enables disable_uartlog, so vmm turns nebula's UART output off
+ * (put_to_uart = false) right after it starts a guest's first vcpu -- the
+ * console belongs to SOS in a product. The CI console is nebula's: the shell,
+ * the test output and the kernel log all go through it. */
+&feat_disable_uartlog {
+    status = "disabled";
 };
 DTS
-fi
+
+# The board's guest table and bootloader for venus-ci's guest tests. On QEMU the
+# guests run in regions the emulated machine reserves and boot from ramdisks the
+# firmware loads; the board has neither. Here each guest runs in a region LK
+# publishes under /reserved-memory/acrn_guest_memory_info (mem1 for tbox; mem2,
+# from the CI LK, for tbox2), and boots from files this image carries:
+#   /system/data/guest/Image.pad64k        64 KiB of zeros, then the Linux Image
+#   /system/data/guest/filesystem.cpio.gz  the guest rootfs
+# They are in the image, not on a board partition, so a gz-ci is the whole
+# guest test setup and nothing outside it can be stale or unmounted. The pad is
+# there because the linux protocol takes the "kernel" payload's base as the
+# DTB's and enters 0x10000 above it; the dtb payload is loaded after the
+# kernel, over the pad. The table keeps venus-ci's shape -- vmid 1 and vmid 0,
+# no SOS -- since the tests launch by vmid and the manager test expects that.
+# All four files go into patch.system, which build-gz.sh packs before venus-ci's
+# system bootfs, so the two configs replace venus-ci's copies of the same paths.
+# The images add about 80 MB to gz-ci; LK loads the whole gz into nebula's 1 GiB
+# (GZ_NEBULA), so the limit is far off.
+mkdir -p "${KIT}/${BSP_PROJECT}/guest"
+{ head -c 65536 /dev/zero; cat "${GUEST_KERNEL}"; } > "${KIT}/${BSP_PROJECT}/guest/Image.pad64k"
+cp "${GUEST_ROOTFS}" "${KIT}/${BSP_PROJECT}/guest/filesystem.cpio.gz"
+cat > "${KIT}/${BSP_PROJECT}/guest_manager_ci.pb.txt" <<'PB'
+# venus-ci guest table for the MT8668 board (make-gz-ci.sh).
+guest_configs {
+  vmid: 1,
+  name: "tbox",
+  default_cfg: "tbox_test.lua",
+  bootloader: "tbox_board_bootloader.pb.txt",
+  memory_path: "/reserved-memory//acrn_guest_memory_info/mem1",
+  auto_start: false,
+  log_level: 0,
+}
+guest_configs {
+  vmid: 0,
+  name: "tbox2",
+  default_cfg: "tbox_test.lua",
+  bootloader: "tbox_board_bootloader.pb.txt",
+  memory_path: "/reserved-memory//acrn_guest_memory_info/mem2",
+  auto_start: false,
+  log_level: 0,
+}
+PB
+cat > "${KIT}/${BSP_PROJECT}/tbox_board_bootloader.pb.txt" <<'PB'
+protocol: "linux"
+
+payload {
+    name: "kernel",
+    filepath: "/system/data/guest/Image.pad64k";
+    offset: 0x0,
+}
+
+payload {
+    name: "rootfs",
+    filepath: "/system/data/guest/filesystem.cpio.gz";
+    offset: 0x4000000,
+}
+
+payload {
+    name: "dtb",
+    filepath: "/pkg/data/tbox_test_dtb";
+    offset: 0x0,
+}
+PB
+# The kit's rproc.pb.txt is the BSP's: it pairs vmid 1 with vmid 0 (Android
+# there, tbox2 here) and asks for IPI-affinity interrupts, which the vmm writes
+# as 4 cells while tbox_dts's GIC takes 3, so the guest's rproc driver fails
+# to map its interrupts and BUG()s at boot. The test guests use venus-ci's
+# table instead: each vmid hosts one rproc with nebula as the remote.
+readonly CI_RPROC="${NEBULA_DIR}/garnet/bin/guest/sos/qemu/rproc.pb.txt"
+[[ -f "${CI_RPROC}" ]] || { echo "error: ${CI_RPROC} not found" >&2; exit 1; }
+cp "${CI_RPROC}" "${KIT}/${BSP_PROJECT}/rproc.pb.txt"
+# build-gz.sh writes patch.system.manifest from a fixed list; add the four files
+# after its last entry, in this copy of the kit only.
+readonly PATCH_ANCHOR='data/sos_bootloader.pb.txt=$PROJECT/sos_bootloader.pb.txt'
+grep -qxF "${PATCH_ANCHOR}" "${KIT}/build-gz.sh" || {
+  echo "error: ${KIT}/build-gz.sh has no '${PATCH_ANCHOR}' line to add the guest files after" >&2; exit 1; }
+sed -i "\\|^data/sos_bootloader.pb.txt=\\\$PROJECT/sos_bootloader.pb.txt\$|a\\
+data/guest_manager_ci.pb.txt=\$PROJECT/guest_manager_ci.pb.txt\\
+data/tbox_board_bootloader.pb.txt=\$PROJECT/tbox_board_bootloader.pb.txt\\
+data/guest/Image.pad64k=\$PROJECT/guest/Image.pad64k\\
+data/guest/filesystem.cpio.gz=\$PROJECT/guest/filesystem.cpio.gz" "${KIT}/build-gz.sh"
+
 readonly IMAGES="${KIT}/nebula/prebuilt-images-${IC_NAME}"
 mkdir -p "${IMAGES}"
 for variant in "" "-rel"; do
