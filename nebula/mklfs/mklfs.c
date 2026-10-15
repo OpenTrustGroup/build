@@ -3,19 +3,23 @@
 // mklfs: build a littlefs image for the MT8668 board's nbl_data partition, or check one.
 //
 // The geometry is what nebula's littlefs server uses on the board
-// (garnet/lib/littlefs/littlefs.cpp): 4 KiB read/prog/block/cache, 32 KiB
-// lookahead, no wear levelling, block_count = the partition's 4 KiB blocks
-// (nbl_data: 1 GiB = 0x40000). Erase is a no-op there and here; littlefs only
-// reads blocks it has written.
+// (garnet/lib/littlefs/littlefs.cpp): 4 KiB read/prog, 32 KiB lookahead, no
+// wear levelling, and by default 4 KiB blocks, the production format.
+// -b BLOCK_SIZE picks a bigger power-of-two block size, which only the dev
+// line's (venus-ci) server mounts -- it reads the block size from the
+// superblock; its cache is the block size, at most 64 KiB, as here.
+// BLOCK_COUNT is the partition's size in blocks of that size (nbl_data, 1 GiB:
+// 0x40000 of 4 KiB). Erase is a no-op there and here; littlefs only reads
+// blocks it has written.
 //
 // Files are allocated from block 0 up, and the image ends after the last block
 // in use, so it is only as large as its contents. The rest of the partition
 // keeps whatever it held; nothing references it. (The BSP's own nbl_data.img is
 // 8 KiB for the same 1 GiB partition.)
 //
-// usage: mklfs make IMAGE BLOCK_COUNT DIR [HOSTFILE LFSPATH]...
-//        mklfs cat  IMAGE BLOCK_COUNT LFSPATH > out     (read a file back)
-//        mklfs ls   IMAGE BLOCK_COUNT DIR
+// usage: mklfs [-b BLOCK_SIZE] make IMAGE BLOCK_COUNT DIR [HOSTFILE LFSPATH]...
+//        mklfs [-b BLOCK_SIZE] cat  IMAGE BLOCK_COUNT LFSPATH > out  (read a file back)
+//        mklfs [-b BLOCK_SIZE] ls   IMAGE BLOCK_COUNT DIR
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -26,19 +30,20 @@
 
 #include "lfs.h"
 
-#define BLOCK 4096
+#define IO 4096  // read and prog size
 
 static int img_fd = -1;
+static lfs_size_t block = 4096;  // -b
 
 static int bd_read(const struct lfs_config* c, lfs_block_t b, lfs_off_t off, void* buf, lfs_size_t n) {
-    ssize_t r = pread(img_fd, buf, n, (off_t)b * BLOCK + off);
+    ssize_t r = pread(img_fd, buf, n, (off_t)b * block + off);
     if (r < 0) return LFS_ERR_IO;
     if ((lfs_size_t)r < n) memset((char*)buf + r, 0, n - r);  // past the end of a cut image
     return 0;
 }
 
 static int bd_prog(const struct lfs_config* c, lfs_block_t b, lfs_off_t off, const void* buf, lfs_size_t n) {
-    return pwrite(img_fd, buf, n, (off_t)b * BLOCK + off) == (ssize_t)n ? 0 : LFS_ERR_IO;
+    return pwrite(img_fd, buf, n, (off_t)b * block + off) == (ssize_t)n ? 0 : LFS_ERR_IO;
 }
 
 static int bd_erase(const struct lfs_config* c, lfs_block_t b) { return 0; }
@@ -46,7 +51,7 @@ static int bd_sync(const struct lfs_config* c) { return fsync(img_fd) == 0 ? 0 :
 
 static struct lfs_config cfg = {
     .read = bd_read, .prog = bd_prog, .erase = bd_erase, .sync = bd_sync,
-    .read_size = BLOCK, .prog_size = BLOCK, .block_size = BLOCK, .cache_size = BLOCK,
+    .read_size = IO, .prog_size = IO,
     .lookahead_size = 32 * 1024, .block_cycles = -1,
 };
 
@@ -77,10 +82,18 @@ static void copy_in(lfs_t* lfs, const char* host, const char* path) {
 }
 
 int main(int argc, char** argv) {
+    if (argc > 2 && !strcmp(argv[1], "-b")) {
+        block = strtoul(argv[2], NULL, 0);
+        if (block < IO || block > (1 << 20) || (block & (block - 1))) die("-b: block size", -1);
+        argc -= 2;
+        argv += 2;
+    }
+    cfg.block_size = block;
+    cfg.cache_size = block < 65536 ? block : 65536;
     if (argc < 5) {
-        fprintf(stderr, "usage: mklfs make IMAGE BLOCK_COUNT DIR [HOSTFILE LFSPATH]...\n"
-                        "       mklfs cat IMAGE BLOCK_COUNT LFSPATH\n"
-                        "       mklfs ls IMAGE BLOCK_COUNT DIR\n");
+        fprintf(stderr, "usage: mklfs [-b BLOCK_SIZE] make IMAGE BLOCK_COUNT DIR [HOSTFILE LFSPATH]...\n"
+                        "       mklfs [-b BLOCK_SIZE] cat IMAGE BLOCK_COUNT LFSPATH\n"
+                        "       mklfs [-b BLOCK_SIZE] ls IMAGE BLOCK_COUNT DIR\n");
         return 2;
     }
     const char* mode = argv[1];
@@ -103,10 +116,10 @@ int main(int argc, char** argv) {
         for (int i = 5; i < argc; i += 2) copy_in(&lfs, argv[i], argv[i + 1]);
         if ((err = lfs_fs_traverse(&lfs, note_block, NULL))) die("traverse", err);
         if ((err = lfs_unmount(&lfs))) die("unmount", err);
-        if (ftruncate(img_fd, ((off_t)max_used + 1) * BLOCK)) { perror("ftruncate"); return 1; }
+        if (ftruncate(img_fd, ((off_t)max_used + 1) * block)) { perror("ftruncate"); return 1; }
         fsync(img_fd);
         printf("blocks used: 0..%u of %u; image %llu bytes\n", max_used, cfg.block_count,
-               ((unsigned long long)max_used + 1) * BLOCK);
+               ((unsigned long long)max_used + 1) * block);
         return 0;
     }
 

@@ -33,6 +33,7 @@ usage() {
   cat >&2 <<EOF
 usage: $0 --gz-kit DIR --sign-kit DIR --bsp-project NAME --board-cmdline FILE -o OUT_DIR
           [--feat-ufs] [--python3 PATH] [--sign-platform NAME] [--sign-env-cfg FILE]
+          [--nbl-data-block-size BYTES]
 
   --gz-kit         the BSP's hypervisor prebuilt directory, containing build-gz.sh
   --sign-kit       the BSP's sign-image_v2 directory
@@ -47,6 +48,11 @@ usage: $0 --gz-kit DIR --sign-kit DIR --bsp-project NAME --board-cmdline FILE -o
                    (default: python3)
   --sign-platform  signer platform (default: mt6881)
   --sign-env-cfg   signer config inside the kit (default: env_3072.cfg)
+  --nbl-data-block-size
+                   littlefs block size of nbl_data.img (default 4096, the production
+                   format). venus-ci's littlefs server reads it from the superblock;
+                   on the board every size up to 1 MiB reads the guest images at
+                   the same speed, 64-256 KiB make small files faster (OT-268)
 EOF
   exit 1
 }
@@ -54,6 +60,7 @@ EOF
 PYTHON3=python3
 SIGN_PLATFORM=mt6881
 SIGN_ENV_CFG=env_3072.cfg
+NBL_DATA_BLOCK_SIZE=4096
 
 while [[ $# -ne 0 ]]; do
   case "$1" in
@@ -70,6 +77,7 @@ while [[ $# -ne 0 ]]; do
     --python3) PYTHON3="$2"; shift ;;
     --sign-platform) SIGN_PLATFORM="$2"; shift ;;
     --sign-env-cfg) SIGN_ENV_CFG="$2"; shift ;;
+    --nbl-data-block-size) NBL_DATA_BLOCK_SIZE="$2"; shift ;;
     *) usage ;;
   esac
   shift
@@ -300,21 +308,27 @@ for variant in "" "-rel"; do
 done
 
 # nbl_data.img: the guest images on littlefs, made with build/nebula/mklfs and
-# this tree's littlefs, in the geometry nebula's littlefs server mounts it
-# with -- 4 KiB blocks over the whole partition. NBL_DATA_BLOCKS is nbl_data's
-# size in 4 KiB blocks (1 GiB in the MT8668 3OS layout); a different value
+# this tree's littlefs, in a geometry venus-ci's littlefs server mounts: 4 KiB
+# reads and programs over the whole partition, in NBL_DATA_BLOCK_SIZE blocks
+# (the server takes the block size from the superblock). NBL_DATA_BYTES is
+# nbl_data's size (1 GiB in the MT8668 3OS layout); a different block count
 # makes the server refuse the mount. The image ends after its last used block.
-readonly NBL_DATA_BLOCKS=0x40000
+readonly NBL_DATA_BYTES=$((1 << 30))
+(( NBL_DATA_BLOCK_SIZE >= 4096 && NBL_DATA_BLOCK_SIZE <= (1 << 20) &&
+   (NBL_DATA_BLOCK_SIZE & (NBL_DATA_BLOCK_SIZE - 1)) == 0 )) || {
+  echo "error: --nbl-data-block-size must be a power of two from 4096 to 1048576" >&2; exit 1; }
+readonly NBL_DATA_BLOCKS=$((NBL_DATA_BYTES / NBL_DATA_BLOCK_SIZE))
 echo "making nbl_data.img"
 cc -O2 -std=gnu99 -I "${NEBULA_DIR}/third_party/littlefs" -o "${WORK}/mklfs" \
   "${NEBULA_DIR}/build/nebula/mklfs/mklfs.c" "${NEBULA_DIR}/third_party/littlefs/lfs.c" \
   "${NEBULA_DIR}/third_party/littlefs/lfs_util.c"
 { head -c 65536 /dev/zero; cat "${GUEST_KERNEL}"; } > "${WORK}/Image.pad64k"
-"${WORK}/mklfs" make "${OUT_DIR}/nbl_data.img" "${NBL_DATA_BLOCKS}" guest \
+"${WORK}/mklfs" -b "${NBL_DATA_BLOCK_SIZE}" make "${OUT_DIR}/nbl_data.img" "${NBL_DATA_BLOCKS}" guest \
   "${WORK}/Image.pad64k" /guest/Image.pad64k "${GUEST_ROOTFS}" /guest/filesystem.cpio.gz
 for f in Image.pad64k filesystem.cpio.gz; do
   src="${WORK}/Image.pad64k"; [[ "$f" == filesystem.cpio.gz ]] && src="${GUEST_ROOTFS}"
-  "${WORK}/mklfs" cat "${OUT_DIR}/nbl_data.img" "${NBL_DATA_BLOCKS}" "/guest/$f" | cmp - "$src" || {
+  "${WORK}/mklfs" -b "${NBL_DATA_BLOCK_SIZE}" cat "${OUT_DIR}/nbl_data.img" "${NBL_DATA_BLOCKS}" "/guest/$f" |
+    cmp - "$src" || {
     echo "error: /guest/$f in nbl_data.img does not read back" >&2; exit 1; }
 done
 
