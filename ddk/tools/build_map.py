@@ -639,6 +639,55 @@ def walk(the_map, label, modules, provided=(), owners=None):
     return folded, module_deps, libraries, through_archive
 
 
+def linked_whole(the_map, label, modules, provided=()):
+    """What the product links into a shared library in full.
+
+    GN puts a source set's objects straight into the library that depends on
+    it, and this toolchain links a shared library's static libraries with
+    --whole-archive, so everything under a shared library down to the next
+    shared library is in it, used or not -- and exported.  The standalone
+    build links archives, and an archive only gives what something already
+    in the link asks for.  libmachina asks nothing of block_locator, which
+    reaches it through para_partition, so the delivered libmachina came out
+    without block_fifo_txn and MappedVmo; nbl_coredump, which the image
+    links against libmachina and which the DDK does not build, then could
+    not be loaded, and the system ran with no crash handler at all.
+
+    So a shared library names what the product put in it whole, by the names
+    the standalone build links them under: the modules, and the archives
+    libddk ships.  The walk stops at a shared library, which is linked, not
+    included -- fxl is one in the product even where a half builds it as an
+    archive -- and at Zircon's groups, whose archives the product links the
+    ordinary way.
+    """
+    targets = the_map['targets']
+    graph = the_map.get('graph', {})
+    me = module_of(modules, label)
+    whole, seen = [], set()
+    stack = list(reversed(targets[label]['deps']))
+    while stack:
+        dependency = stack.pop()
+        if dependency in seen:
+            continue
+        seen.add(dependency)
+        target = targets.get(dependency)
+        node = graph.get(dependency, {})
+        kind = (target or node).get('type')
+        if kind not in ('source_set', 'static_library', 'group'):
+            continue
+        if kind == 'group' and \
+                strip_toolchain(dependency).startswith(CLOSED_PREFIXES):
+            continue
+        name = module_of(modules, dependency)
+        if name is None and target is not None and kind != 'group':
+            name = provided_name(target, provided, dependency)
+        if name and name != me and name not in whole:
+            whole.append(name)
+        onward = target['deps'] if target is not None else node.get('deps', [])
+        stack.extend(reversed(onward))
+    return whole
+
+
 def derive_module(the_map, label, modules, rules, abi_defines=(),
                   abi_cxx_flags=(), provided=(), owners=None,
                   scope='garnet'):
@@ -673,12 +722,30 @@ def derive_module(the_map, label, modules, rules, abi_defines=(),
         if value not in sequence:
             sequence.append(value)
 
+    # Where the modules delivered as source live.  A library among them that
+    # publishes an include directory of its own -- //garnet/lib/utrace gives
+    # its users garnet/lib/utrace/include -- ships that directory in the same
+    # half, so its users need it on their path the way the product gives it.
+    # Only directories inside such a module: whatever else a public config
+    # names is closed, and libddk carries the headers read from it.
+    module_dirs = set(the_map['targets'][l]['dir'] for l in modules
+                      if l in the_map['targets'])
+
+    def published_by_a_module(value):
+        return any(value == d or value.startswith(d + '/')
+                   for d in module_dirs)
+
     for member in members:
         for source in member['sources']:
             if source.endswith(COMPILE_SUFFIXES):
                 add(sources, source)
         for directory_value in values_of(member, 'include_dirs', ('local',)):
             if classify(directory_value) == 'source':
+                add(include_dirs, directory_value)
+        for directory_value in values_of(member, 'include_dirs',
+                                         ('inherited',)):
+            if classify(directory_value) == 'source' and \
+                    published_by_a_module(directory_value):
                 add(include_dirs, directory_value)
         # Defines change what the code is, wherever they came from: a
         # library's public define decides how its headers compile in the
@@ -725,6 +792,11 @@ def derive_module(the_map, label, modules, rules, abi_defines=(),
         else:
             unsatisfied.append(library)
 
+    whole = []
+    if module_type == 'shared_library':
+        whole = [w for w in linked_whole(the_map, label, modules, provided)
+                 if not provided or w in provided or w in names]
+
     return {
         'MODULE_NAME': module_of(modules, label) or
         default_module_name(entry),
@@ -735,6 +807,7 @@ def derive_module(the_map, label, modules, rules, abi_defines=(),
         'MODULE_INCLUDE_DIRS': include_dirs,
         'MODULE_LIBS': linkable,
         'MODULE_CFLAGS': cflags,
+        'MODULE_WHOLE': whole,
         'folded': folded,
         'unsatisfied': unsatisfied,
         'through_archive': through_archive,
@@ -1215,8 +1288,13 @@ def render_module(module, origin):
     """A module description, as text -- unicode on python 2 as well, since
     it is written through io.open, which accepts nothing else there."""
     lines = [u'# Generated from %s by build_map.py.' % origin]
-    for field in MODULE_FIELDS:
-        value = module[field]
+    fields = MODULE_FIELDS
+    # Only a shared library has anything to say here, so only its
+    # description carries the line; every other module reads as it did.
+    if module.get('MODULE_TYPE') == 'shared_library':
+        fields = fields + ('MODULE_WHOLE',)
+    for field in fields:
+        value = module.get(field, [])
         if isinstance(value, list):
             value = u' '.join(value)
         lines.append((u'%s := %s' % (field, value)).rstrip())

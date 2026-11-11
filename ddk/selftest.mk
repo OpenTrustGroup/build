@@ -289,12 +289,19 @@ $(eval MODULE_SRCS :=)
 $(eval MODULE_INCLUDE_DIRS :=)
 $(eval MODULE_LIBS :=)
 $(eval MODULE_CFLAGS :=)
+$(eval MODULE_WHOLE :=)
 $(eval include $(MODULE_FILE_$(1)))
 
 $(1)_NAME := $$(MODULE_NAME)
 $(1)_OBJS := $$(patsubst %,$(BUILD)/$(1)/%.o,$$(basename $$(MODULE_SRCS)))
 $(1)_LIBS := $$(MODULE_LIBS)
 $(1)_DEPS := $$(MODULE_DEPS)
+# What the product puts into a shared library whole, used or not: its
+# source sets as objects and its static libraries --whole-archive.  The
+# library is installed over the product's own, so what it exports is what
+# programs the DDK never builds were linked against; an archive left to the
+# linker's choice gives only what the library itself asks for.
+$(1)_WHOLE := $$(MODULE_WHOLE)
 
 # A module's own directories go on the quoted-include path, not the angle
 # one.  With -I they also answer <...> lookups and outrank the sysroot, and
@@ -375,6 +382,9 @@ dep_closure = $(call dep_round,$(call dep_round,$(call dep_round,\
 # The link flags are chosen here, while the rule is written, not left to be
 # looked up when it runs: a recipe is expanded at execution time, when a
 # variable set per module holds whatever the last module left in it.
+# Named, because a comma inside $(if) ends its argument.
+WHOLE_ON  := -Wl,--whole-archive
+WHOLE_OFF := -Wl,--no-whole-archive
 define link_rules
 $(1)_ALLDEPS := $$(call dep_closure,$$($(1)_DEPS))
 
@@ -404,6 +414,8 @@ else
 $$($(1)_OUT): $$($(1)_OBJS) $$($(1)_DEPLIBS)
 	@mkdir -p $$(dir $$@)
 	$$($(1)_LD) $(LINK_$($(1)_TYPE)) $$(EXTRA_LDFLAGS) -o $$@ $$($(1)_OBJS) \
+	    $$(if $$($(1)_WHOLE),$$(WHOLE_ON) \
+	      $$(addprefix -l,$$($(1)_WHOLE)) $$(WHOLE_OFF)) \
 	    -Wl,--start-group \
 	    $$(addprefix -l,$$($(1)_ALLDEPS)) $$(addprefix -l,$$($(1)_ALLLIBS)) \
 	    -Wl,--end-group \

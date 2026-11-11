@@ -248,6 +248,82 @@ class DeriveTest(unittest.TestCase):
         module = self.derive(build, '//garnet/lib:lib', {'//garnet/lib:lib': 'lib'})
         self.assertEqual([], module['MODULE_INCLUDE_DIRS'])
 
+    def test_a_delivered_librarys_public_directory_reaches_its_users(self):
+        # guest_sos includes <utrace/nbl_utrace.h>, which //garnet/lib/utrace
+        # publishes from garnet/lib/utrace/include; the zircon directory the
+        # same config names is closed, and libddk carries what is read there.
+        public = ('//garnet/lib/utrace:public', None,
+                  ['garnet/lib/utrace/include',
+                   'zircon/system/ulib/fidl/include'])
+        build = Build() \
+            .target('//garnet/bin/guest:bin_sos', 'executable',
+                    ['//garnet/bin/guest/top.cc'],
+                    deps=['//garnet/lib/utrace:utrace'],
+                    include_dirs=blame(public, (
+                        '//third_party/fdt:fdt_config', None,
+                        ['third_party/fdt/include']))) \
+            .target('//garnet/lib/utrace:utrace', 'shared_library',
+                    ['//garnet/lib/utrace/nbl_utrace.c'],
+                    include_dirs=blame(public))
+        modules = {'//garnet/bin/guest:bin_sos': 'guest_sos',
+                   '//garnet/lib/utrace:utrace': 'utrace'}
+        module = self.derive(build, '//garnet/bin/guest:bin_sos', modules)
+        self.assertEqual(['garnet/lib/utrace/include'],
+                         module['MODULE_INCLUDE_DIRS'])
+        self.assertEqual(['utrace'], module['MODULE_DEPS'])
+
+    def test_a_shared_library_names_what_the_product_puts_in_it_whole(self):
+        # libmachina reaches block_locator through para_partition and uses
+        # none of it; the product links both in anyway, and nbl_coredump
+        # takes block_fifo_txn from libmachina.  fxl is a shared library in
+        # the product and is linked, not included; block-client is one of
+        # Zircon's archives, linked the ordinary way.
+        build = Build() \
+            .target('//garnet/lib/machina:machina', 'shared_library',
+                    ['//garnet/lib/machina/guest.cc'],
+                    deps=['//garnet/lib/para_partition:para_partition',
+                          '//garnet/bin/guest/proto:vm_config',
+                          '//garnet/public/lib/fxl:fxl',
+                          '//zircon/public/lib/block-client:block-client']) \
+            .target('//garnet/lib/para_partition:para_partition',
+                    'source_set', ['//garnet/lib/para_partition/parse.cc'],
+                    deps=['//garnet/lib/block_locator:block_locator',
+                          '//garnet/public/lib/fxl:fxl']) \
+            .target('//garnet/lib/block_locator:block_locator', 'source_set',
+                    ['//garnet/lib/block_locator/block_locator.cc']) \
+            .target('//garnet/bin/guest/proto:vm_config', 'static_library',
+                    ['//garnet/bin/guest/proto/vm_config.pb.cc']) \
+            .target('//garnet/public/lib/fxl:fxl', 'shared_library',
+                    ['//garnet/public/lib/fxl/log.cc'],
+                    deps=['//garnet/public/lib/fxl:inside']) \
+            .target('//garnet/public/lib/fxl:inside', 'source_set',
+                    ['//garnet/public/lib/fxl/inside.cc']) \
+            .node('//zircon/public/lib/block-client:block-client', 'group',
+                  libs=['//out/x/libblock-client.a'])
+        modules = {'//garnet/lib/machina:machina': 'machina',
+                   '//garnet/lib/para_partition:para_partition':
+                       'para_partition',
+                   '//garnet/lib/block_locator:block_locator':
+                       'block_locator',
+                   '//garnet/public/lib/fxl:fxl': 'fxl',
+                   '//garnet/public/lib/fxl:inside': 'fxl_inside'}
+        module = self.derive(build, '//garnet/lib/machina:machina', modules,
+                             provided={'vm_config': 'vm_config',
+                                       'block-client': 'block-client'})
+        self.assertEqual(['block_locator', 'para_partition', 'vm_config'],
+                         sorted(module['MODULE_WHOLE']))
+
+    def test_only_a_shared_library_links_anything_whole(self):
+        build = Build() \
+            .target('//garnet/bin:bin', 'executable', ['//garnet/bin/main.cc'],
+                    deps=['//garnet/lib:part']) \
+            .target('//garnet/lib:part', 'source_set', ['//garnet/lib/a.cc'])
+        modules = {'//garnet/bin:bin': 'bin', '//garnet/lib:part': 'part'}
+        module = self.derive(build, '//garnet/bin:bin', modules)
+        self.assertEqual([], module['MODULE_WHOLE'])
+        self.assertNotIn(u'MODULE_WHOLE',
+                         build_map.render_module(module, '//garnet/bin:bin'))
+
     def test_a_cxx_target_that_removed_no_exceptions_says_so(self):
         # The Makefile gives every C++ module -fno-exceptions; guest took
         # no_exceptions off in its BUILD.gn.
@@ -826,6 +902,18 @@ class MakefileTest(unittest.TestCase):
         _, fields = build_map.read_module_file(path)
         self.assertEqual('i2c', fields['MODULE_NAME'])
         self.assertEqual(['ddk', 'zircon'], fields['MODULE_LIBS'])
+
+    def test_a_shared_librarys_description_says_what_it_links_whole(self):
+        module = {'MODULE_NAME': 'machina', 'MODULE_OWNER': 'grt',
+                  'MODULE_TYPE': 'shared_library', 'MODULE_DEPS': [],
+                  'MODULE_SRCS': ['garnet/guest.cc'],
+                  'MODULE_INCLUDE_DIRS': [], 'MODULE_LIBS': ['zircon'],
+                  'MODULE_CFLAGS': [], 'MODULE_WHOLE': ['block_locator']}
+        path = os.path.join(self.root, 'machina.ddk.mk')
+        with io.open(path, 'w', encoding='utf-8') as handle:
+            handle.write(build_map.render_module(module, '//garnet:machina'))
+        _, fields = build_map.read_module_file(path)
+        self.assertEqual(['block_locator'], fields['MODULE_WHOLE'])
 
     def test_the_old_archive_declarations_name_their_targets(self):
         project = {'targets': {
