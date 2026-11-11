@@ -293,7 +293,30 @@ def delivered_files(delivery):
     return found
 
 
-def install(rendered, mirror, allowed):
+def changed_by(repo, revision, scope=''):
+    """The paths `revision` changed, against its first parent; everything it
+    has, for a root commit.  A path under `scope` is also named without it,
+    the way touches_part reads it."""
+    parents = _git(repo, 'rev-list', '--parents', '-1', revision).split()[1:]
+    if parents:
+        text = _git(repo, 'diff', '--no-renames', '--name-only', '-z',
+                    parents[0], revision)
+    else:
+        text = _git(repo, 'ls-tree', '-r', '--name-only', '-z', revision)
+    names = set(name for name in text.split('\x00') if name)
+    if scope:
+        names |= set(name[len(scope) + 1:] for name in names
+                     if name.startswith(scope + '/'))
+    return names
+
+
+def _is_touched(relative, touched):
+    # A rendered path is the source path under the scope's directory, or
+    # under what the rename makes of it: one leading component at most.
+    return relative in touched or relative.split('/', 1)[-1] in touched
+
+
+def install(rendered, mirror, allowed, touched=None):
     """Puts a rendered tree into the mirror, restricted to `allowed`.
 
     The restriction is the whole reason this is not an rsync.  A commit
@@ -301,6 +324,16 @@ def install(rendered, mirror, allowed):
     the SoC variants this product does not build, seventeen of them here --
     and the delivery carries fifty.  Mirroring the prefix would hand MTK
     files their delivery does not have and patches that do not apply to it.
+
+    With `touched`, only the files the commit itself changed are taken,
+    and any the mirror does not hold yet.  The
+    rendered tree is the whole half as it stood at the commit, and that is
+    not the same as the commit's change once history has been rewritten: a
+    commit our mirror replayed from a local cherry-pick comes back with
+    another hash when Gerrit rebases it on merge, perhaps in another order,
+    and its tree then lacks whatever went in ahead of it here.  Installed
+    whole, that tree is a commit under its title which undoes the others
+    -- the 1343 that took 1007 back out, release 20261106.
     """
     changed = 0
     seen = set()
@@ -311,8 +344,15 @@ def install(rendered, mirror, allowed):
             relative = os.path.relpath(source, rendered).replace(os.sep, '/')
             if relative not in allowed:
                 continue
-            seen.add(relative)
             target = os.path.join(mirror, relative)
+            # A file the mirror does not have yet comes with the first
+            # commit that renders it, as before: a mirror started afresh
+            # gets the whole half with its first commit, and a later diff
+            # is a change to a file that is there, not the file added.
+            if touched is not None and os.path.isfile(target) \
+                    and not _is_touched(relative, touched):
+                continue
+            seen.add(relative)
             _makedirs(os.path.dirname(target))
             if not os.path.isfile(target) or not _same(source, target):
                 shutil.copyfile(source, target)
@@ -470,7 +510,8 @@ def sync(repo, rules, part, delivery, mirror, until, since=None,
         rendered = tempfile.mkdtemp(prefix='mirror-part-')
         try:
             render_commit(repo, revision, rules, part, scope, rendered)
-            install(os.path.join(rendered, part), mirror, per_commit)
+            install(os.path.join(rendered, part), mirror, per_commit,
+                    changed_by(repo, revision, scope))
         finally:
             shutil.rmtree(rendered, ignore_errors=True)
         made = commit_into(mirror, repo, revision, rename)

@@ -105,7 +105,26 @@ class DescribeTest(BuildInfoTestCase):
         with open(os.path.join(self.repos['used'], 'b.h'), 'w') as handle:
             handle.write('/* new */\n')
         info = build_info.build_info('c', self.root, ['used', 'unused'])
-        self.assertEqual(info['dirty'], ['used'])
+        # By number: unused is 3 and used 4, after garnet and zircon.
+        self.assertEqual(info['dirty'], ['4'])
+
+
+class AliasTest(unittest.TestCase):
+    """The record names repositories by number, the same in every release."""
+
+    def test_garnet_and_zircon_are_1_and_2(self):
+        self.assertEqual(build_info.aliases_for(['zircon', 'garnet']),
+                         {'garnet': '1', 'zircon': '2'})
+
+    def test_the_fixed_numbers_do_not_move_with_the_others(self):
+        self.assertEqual(build_info.aliases_for(['zircon', 'b', 'a']),
+                         {'zircon': '2', 'a': '3', 'b': '4'})
+
+    def test_a_fixed_number_reads_back_as_its_repository(self):
+        self.assertEqual(build_info.repository_of('1'), 'garnet')
+        self.assertEqual(build_info.repository_of('2'), 'zircon')
+        self.assertEqual(build_info.repository_of('zircon'), 'zircon')
+        self.assertIsNone(build_info.repository_of('3'))
 
 
 class TimestampTest(BuildInfoTestCase):
@@ -143,7 +162,8 @@ class WriteTest(BuildInfoTestCase):
         with open(os.path.join(out, build_info.BUILD_INFO_FILE)) as handle:
             written = json.load(handle)
         self.assertEqual(written['component'], 'libddk')
-        self.assertIn('used', written['revisions'])
+        self.assertEqual(list(written['revisions']), ['3'])
+        self.assertNotIn('used', json.dumps(written))
 
 
 class ToolchainStampTest(unittest.TestCase):

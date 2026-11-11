@@ -93,6 +93,8 @@ class DeployTestCase(unittest.TestCase):
         os.makedirs(self.garnet)
         git(self.garnet, 'init', '-q')
         self.garnet_at = {}
+        # A subject's message, where it is not CR_MESSAGE's.
+        self.messages = {}
         self.rd_commit('base')
 
     def tearDown(self):
@@ -104,11 +106,14 @@ class DeployTestCase(unittest.TestCase):
         write(os.path.join(self.garnet, 'drivers/%s.c'
                            % subject.replace(' ', '_')), '/* %s */\n' % subject)
         git(self.garnet, 'add', '-A')
-        git(self.garnet, 'commit', '-q', '-m', CR_MESSAGE % subject,
+        git(self.garnet, 'commit', '-q', '-m', self.message(subject),
             '--author', RD)
         revision = git(self.garnet, 'rev-parse', 'HEAD').strip()
         self.garnet_at[subject] = revision
         return revision
+
+    def message(self, subject):
+        return self.messages.get(subject, CR_MESSAGE % subject)
 
     def half(self, release, commits=(), name='mtk_ddk'):
         """A half as a delivery holds it: the RD's commits replayed with
@@ -126,7 +131,7 @@ class DeployTestCase(unittest.TestCase):
                   '/* %s */\n' % subject)
             git(path, 'add', '-A')
             git(path, 'commit', '-q', '--author', RD, '-m',
-                CR_MESSAGE % subject + 'Mirrored-From: %s\n' % revision)
+                self.message(subject) + 'Mirrored-From: %s\n' % revision)
         write(os.path.join(path, 'src/a.ddk.mk'), 'MODULE := a %s\n' % release)
         git(path, 'add', '-A')
         git(path, 'commit', '-q', '-m', deploy_delivery.GENERATED_SUBJECT
@@ -209,6 +214,23 @@ class DeployTestCase(unittest.TestCase):
             write(os.path.join(seed, path), '/* rewritten */\n')
         git(seed, 'add', '-A')
         git(seed, 'commit', '-q', '-m', 'swa: rewritten on the branch')
+        git(seed, 'push', '-q', self.remote, 'HEAD:refs/heads/' + self.BRANCH)
+        shutil.rmtree(seed)
+
+
+    def deploy_elsewhere(self, files, subject, source=None):
+        """Somebody deploys from a tree of their own: a commit on the branch
+        naming a source this garnet does not have, or -- with no source --
+        the release commit their build made."""
+        seed = os.path.join(self.root, 'elsewhere')
+        git(self.root, 'clone', '-q', '-b', self.BRANCH, self.remote, seed)
+        for path, content in files.items():
+            write(os.path.join(seed, path), content)
+        git(seed, 'add', '-A')
+        message = subject + '\n\nelsewhere\n'
+        if source:
+            message += '\nMirrored-From: %s\n' % source
+        git(seed, 'commit', '-q', '-m', message)
         git(seed, 'push', '-q', self.remote, 'HEAD:refs/heads/' + self.BRANCH)
         shutil.rmtree(seed)
 
@@ -345,16 +367,82 @@ class SeriesTest(DeployTestCase):
                           '[ALPS1] [X-1] ddk: import mtk_ddk ' + A],
                          self.remote_log()[:3])
 
-    def test_a_garnet_base_the_checkout_lacks_is_named(self):
+    def test_work_merged_under_another_hash_is_held(self):
+        # 'one' and 'two' deployed from local cherry-picks; Gerrit merged
+        # them rebased, 'two' first.  A mirror of the merged tree replays
+        # both again under the merged hashes -- 'two' rendered from a tree
+        # without 'one', so it takes 'one' out, and 'one' puts it back --
+        # then the new 'three'.  Only 'three' is new, with or without a
+        # garnet checkout to ask: author, date and title say the rest.
+        os.environ['GIT_AUTHOR_DATE'] = '2026-10-15T06:15:12+08:00'
+        self.addCleanup(os.environ.pop, 'GIT_AUTHOR_DATE', None)
+        first = self.half(A, ['one', 'two'])
+        self.seed_history(first)
+        git(self.garnet, 'checkout', '-q', '-b', 'merged',
+            self.garnet_at['base'])
+        merged = {}
+        for subject in ('two', 'one'):
+            git(self.garnet, 'cherry-pick', self.garnet_at[subject])
+            merged[subject] = git(self.garnet, 'rev-parse', 'HEAD').strip()
+        os.remove(os.path.join(first, 'src/drivers/one.c'))
+        write(os.path.join(first, 'src/drivers/two.c'), '/* two */\n')
+        for subject in ('two', 'one'):
+            if subject == 'one':
+                write(os.path.join(first, 'src/drivers/one.c'),
+                      '/* one */\n')
+            git(first, 'add', '-A')
+            git(first, 'commit', '-q', '--allow-empty', '--author', RD,
+                '-m', self.message(subject)
+                + 'Mirrored-From: %s\n' % merged[subject])
+        second = self.half(B, ['three'])
+        for garnet in ('', None):
+            shutil.rmtree(self.work, ignore_errors=True)
+            for ref in git(self.remote, 'for-each-ref', '--format=%(refname)',
+                           'refs/for').split():
+                git(self.remote, 'update-ref', '-d', ref)
+            report = self.deploy(second, garnet=garnet)
+            self.assertEqual('series', report['mode'])
+            self.assertFalse(report.get('foreign'))
+            self.assertEqual(['[ALPS100] [INT78-1] ddk: release ' + B,
+                              '[ALPS100] [INT78-1] swa: three',
+                              'Release ' + A], self.remote_log()[:3])
+
+    def test_a_replay_that_changes_more_than_its_source_is_refused(self):
+        # What a mirror made of a rebased history: 'two' rendered from a
+        # tree without 'one', so under its own title it takes 'one' out.
+        first = self.half(A, ['one'])
+        self.seed_history(first)
+        source = self.rd_commit('two')
+        write(os.path.join(first, 'src/drivers/two.c'), '/* two */\n')
+        os.remove(os.path.join(first, 'src/drivers/one.c'))
+        git(first, 'add', '-A')
+        git(first, 'commit', '-q', '--author', RD, '-m',
+            self.message('two') + 'Mirrored-From: %s\n' % source)
+        write(os.path.join(first, 'src/drivers/one.c'), '/* one */\n')
+        write(os.path.join(first, 'RELEASE'), B + '\n')
+        git(first, 'add', '-A')
+        git(first, 'commit', '-q', '-m', 'Release %s' % B)
+        with self.assertRaises(deploy_delivery.DeployError) as caught:
+            self.deploy(first)
+        self.assertIn('src/drivers/one.c', str(caught.exception))
+        self.assertIn('swa: two', str(caught.exception))
+
+    def test_a_garnet_base_the_checkout_lacks_is_read_from_the_tree(self):
+        # The import was built from a garnet revision that was never
+        # pushed, so no checkout has it, and the delivery, rebuilt from
+        # scratch, has no stamp of A.  The base's tree still carries 'one',
+        # so only 'two' is new.
         first = self.half(A, ['one'])
         self.seed_import(first, A)
-        # Rebuilt from scratch: the delivery no longer has A's stamp.
         shutil.rmtree(os.path.join(self.root, 'output', 'mtk_ddk'))
         second = self.half(B, ['one', 'two'])
-        with self.assertRaises(deploy_delivery.DeployError) as caught:
-            self.deploy(second, context={
-                'ids': IDS, 'garnet_base': '0' * 40, 'deployed': A})
-        self.assertIn('does not have', str(caught.exception))
+        report = self.deploy(second, context={
+            'ids': IDS, 'garnet_base': '0' * 40, 'deployed': A})
+        self.assertEqual('series', report['mode'])
+        self.assertEqual(['[ALPS100] [INT78-1] ddk: release ' + B,
+                          '[ALPS100] [INT78-1] swa: two',
+                          '[ALPS1] [X-1] ddk: import mtk_ddk ' + A],
+                         self.remote_log()[:3])
 
     def test_a_garnet_revision_of_another_release_is_not_trusted(self):
         # libddk on the branch is at a different release from the half, so
@@ -510,6 +598,18 @@ class SeriesTest(DeployTestCase):
         self.assertEqual([], report['urls'])
         self.assertEqual('', git(self.remote, 'for-each-ref', 'refs/for'))
 
+    def test_a_commit_not_in_the_review_format_goes_up_as_it_is(self):
+        first = self.half(A, ['one'])
+        self.seed_history(first)
+        self.messages['two'] = '[ALPS200] i2c: two\n\nCR-Id: ALPS200\n'
+        second = self.half(B, ['two'])
+        report = self.deploy(second)
+        self.assertEqual(['[ALPS200] i2c: two',
+                          '[ALPS100] [INT78-1] ddk: release ' + B],
+                         [c['subject'] for c in report['commits']])
+        self.assertEqual(['[ALPS100] [INT78-1] ddk: release ' + B,
+                          '[ALPS200] i2c: two'], self.remote_log()[:2])
+
     def test_two_open_chains_are_refused(self):
         with self.assertRaises(deploy_delivery.DeployError):
             deploy_delivery.chain_tip([
@@ -517,6 +617,88 @@ class SeriesTest(DeployTestCase):
                  'subject': 'a', 'ref': '', 'url': ''},
                 {'number': 2, 'revision': 'b', 'parents': ['z'],
                  'subject': 'b', 'ref': '', 'url': ''}])
+
+
+class ConcurrentTest(DeployTestCase):
+    """The branch moved on from a tree this delivery was not built from."""
+
+    ELSEWHERE = 'e' * 40
+
+    def deployed_elsewhere(self):
+        first = self.half(A, ['one'])
+        self.seed_history(first)
+        self.deploy_elsewhere({'src/drivers/theirs.c': '/* theirs */\n'},
+                              '[ALPS200] [INT78-2] swa: theirs',
+                              self.ELSEWHERE)
+        self.deploy_elsewhere({'src/a.ddk.mk': 'MODULE := a theirs\n',
+                               'RELEASE': C + '\n'},
+                              '[ALPS200] [INT78-2] ddk: release ' + C)
+
+    def test_a_change_deployed_from_another_tree_is_kept(self):
+        self.deployed_elsewhere()
+        second = self.half(B, ['two'])
+        report = self.deploy(second)
+        self.assertEqual('series', report['mode'])
+        self.assertEqual(['[ALPS100] [INT78-1] ddk: release ' + B,
+                          '[ALPS100] [INT78-1] swa: two',
+                          '[ALPS200] [INT78-2] ddk: release ' + C,
+                          '[ALPS200] [INT78-2] swa: theirs'],
+                         self.remote_log()[:4])
+        self.assertIn('src/drivers/theirs.c', self.remote_tree())
+        self.assertIn('src/drivers/two.c', self.remote_tree())
+        self.assertEqual(['[ALPS200] [INT78-2] swa: theirs'],
+                         [f.split(' ', 1)[1] for f in report['foreign']])
+
+    def test_what_both_sides_built_is_this_builds(self):
+        self.deployed_elsewhere()
+        second = self.half(B, ['two'])
+        report = self.deploy(second)
+        self.assertEqual(['RELEASE', 'src/a.ddk.mk'], report['taken'])
+        self.assertEqual(B + '\n', git(self.remote, 'show',
+                                       self.pushed() + ':RELEASE'))
+        self.assertEqual('MODULE := a %s\n' % B, git(
+            self.remote, 'show', self.pushed() + ':src/a.ddk.mk'))
+
+    def test_the_patches_are_against_the_branch(self):
+        self.deployed_elsewhere()
+        second = self.half(B, ['two'])
+        report = self.deploy(second, push=False)
+        self.assertEqual(2, len(report['patches']))
+        release = os.path.join(self.out, 'mtk_ddk', report['patches'][-1])
+        with open(release) as handle:
+            self.assertNotIn('theirs.c', handle.read())
+
+    def test_two_changes_to_the_same_lines_are_refused(self):
+        first = self.half(A, ['one'])
+        self.seed_history(first)
+        self.deploy_elsewhere({'src/drivers/one.c': '/* one, theirs */\n'},
+                              '[ALPS200] [INT78-2] swa: one again',
+                              self.ELSEWHERE)
+        git(self.garnet, 'checkout', '-q', self.garnet_at['one'])
+        write(os.path.join(self.garnet, 'drivers/one.c'), '/* one, ours */\n')
+        git(self.garnet, 'commit', '-q', '-a', '--author', RD, '-m',
+            CR_MESSAGE % 'one, ours')
+        path = os.path.join(self.root, 'output', 'mtk_ddk')
+        write(os.path.join(path, 'src/drivers/one.c'), '/* one, ours */\n')
+        git(path, 'add', '-A')
+        git(path, 'commit', '-q', '--author', RD, '-m',
+            CR_MESSAGE % 'one, ours' + 'Mirrored-From: %s\n'
+            % git(self.garnet, 'rev-parse', 'HEAD').strip())
+        second = self.half(B, [])
+        with self.assertRaises(deploy_delivery.DeployError) as caught:
+            self.deploy(second)
+        self.assertIn('does not apply on top of', str(caught.exception))
+        self.assertIn('src/drivers/one.c', str(caught.exception))
+
+    def test_a_change_the_garnet_checkout_has_is_not_foreign(self):
+        first = self.half(A, ['one'])
+        self.seed_history(first)
+        self.deploy_elsewhere({'src/drivers/merged.c': '/* merged */\n'},
+                              '[ALPS200] [INT78-2] swa: merged',
+                              self.rd_commit('merged'))
+        second = self.half(B, ['two'])
+        report = self.deploy(second)
+        self.assertNotIn('foreign', report)
 
 
 class NoRdWorkTest(DeployTestCase):
@@ -567,6 +749,33 @@ class ComponentTest(DeployTestCase):
         self.assertEqual('up to date', report['mode'])
         self.assertEqual(self.garnet_at['base'], context['garnet_base'])
         self.assertEqual(A, context['deployed'])
+
+
+class BuildInfoTest(unittest.TestCase):
+
+    def setUp(self):
+        self.repo = tempfile.mkdtemp(prefix='deploy-info-')
+        git(self.repo, 'init', '-q')
+
+    def tearDown(self):
+        shutil.rmtree(self.repo, ignore_errors=True)
+
+    def base_with(self, record):
+        write(os.path.join(self.repo, 'BUILD_INFO.json'), record)
+        git(self.repo, 'add', '-A')
+        git(self.repo, 'commit', '-q', '-m', 'Release ' + A)
+        return git(self.repo, 'rev-parse', 'HEAD').strip()
+
+    def test_garnet_is_read_by_its_number(self):
+        base = self.base_with('{"revisions": {"1": {"commit": "abc"}, '
+                              '"2": {"commit": "def"}}}\n')
+        self.assertEqual('abc',
+                         deploy_delivery.garnet_revision_of(self.repo, base))
+
+    def test_a_base_built_before_the_numbers_still_reads(self):
+        base = self.base_with('{"revisions": {"garnet": {"commit": "abc"}}}\n')
+        self.assertEqual('abc',
+                         deploy_delivery.garnet_revision_of(self.repo, base))
 
 
 class MessageTest(unittest.TestCase):

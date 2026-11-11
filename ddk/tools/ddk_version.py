@@ -20,7 +20,8 @@ against itself at two revisions.
 
 A name whose digest moved is the answer nine times out of ten.  When the
 answer is "the numbers changed and nothing else did", the numbers are
-syscalls.abigen at the zircon revision BUILD_INFO.json names, on each side.
+syscalls.abigen at the zircon revision BUILD_INFO.json records (as 2), on
+each side.
 """
 
 from __future__ import print_function
@@ -112,7 +113,9 @@ def describe_tree(source_root, abigen, ordinals=None, component='libddk',
     # two line up and a moved revision is the only thing that shows as one.
     repositories = build_info.repositories_for(source_root, [abigen])
     if like:
-        repositories = sorted(set(repositories) | set(like))
+        # The delivery records numbers; the checkouts go by name.
+        named = set(build_info.repository_of(n) for n in like) - set([None])
+        repositories = sorted(set(repositories) | named)
     info = build_info.build_info(component, source_root, repositories)
     return {
         'format_version': FORMAT_VERSION,

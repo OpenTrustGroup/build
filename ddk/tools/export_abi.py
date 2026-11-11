@@ -23,7 +23,7 @@ Both are plaintext, and nothing else is written.  The names and the full
 prototypes ship anyway, in sysroot/include/zircon/syscalls/definitions.h and
 in libzircon.so's dynamic symbols -- a driver cannot call what it cannot
 declare -- so a digest of them gives nothing away.  The numbers themselves
-are not in the delivery at all: BUILD_INFO.json names the zircon revision,
+are not in the delivery at all: BUILD_INFO.json records the zircon revision,
 and syscalls.abigen at that revision is the numbering.  A record of them used
 to travel here encrypted to a certificate; the private key for it was lost
 before the second release, and a record only its holder can read, held by

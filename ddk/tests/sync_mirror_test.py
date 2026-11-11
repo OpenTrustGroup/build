@@ -282,6 +282,65 @@ class SyncTest(MirrorTestCase):
         subjects = sync_mirror._git(self.mirror, 'log', '--format=%s')
         self.assertNotIn('mtk: theirs', subjects)
 
+    def rewritten(self):
+        """Two commits the last sync replayed from a local cherry-pick, then
+        rebased by Gerrit on merge: new hashes, the other order."""
+        self.DELIVERED = self.DELIVERED + ('drivers/mtk/e.c',)
+        self.write('drivers/mtk/e.c', 'int e;\n')
+        base = self.commit('e')
+        self.sync()
+        self.write('drivers/mtk/d.c', 'int d7;\n')
+        self.commit('[ALPS7] [INT68-7] mtk: d7\n')
+        self.write('drivers/mtk/e.c', 'int e3;\n')
+        self.commit('[ALPS3] [INT68-3] mtk: e3\n')
+        self.sync()
+        self.git('checkout', '-q', '-b', 'merged', base)
+        self.write('drivers/mtk/e.c', 'int e3;\n')
+        self.commit('[ALPS3] [INT68-3] mtk: e3\n')
+        self.write('drivers/mtk/d.c', 'int d7;\n')
+        self.commit('[ALPS7] [INT68-7] mtk: d7\n')
+
+    def test_a_rebased_commit_does_not_undo_the_one_it_was_moved_ahead_of(self):
+        # e3 now comes first, and the tree at it has no d7.  Rendered whole
+        # it was a commit titled e3 that took d7 out, and d7 after it putting
+        # it back: two changes for work the branch already had, one of them
+        # wrong.
+        self.rewritten()
+        before = sync_mirror._git(self.mirror, 'rev-parse', 'HEAD')
+        report = self.sync()
+        self.assertEqual([], report['replayed'])
+        self.assertEqual(before, sync_mirror._git(self.mirror, 'rev-parse',
+                                                  'HEAD'))
+
+    def test_new_work_on_a_rebased_branch_carries_only_its_own_change(self):
+        self.rewritten()
+        self.write('drivers/mtk/e.c', 'int e4;\n')
+        self.commit('[ALPS4] [INT68-4] mtk: e4\n')
+        report = self.sync()
+        self.assertEqual(1, len(report['replayed']))
+        self.assertEqual('src/drivers/mtk/e.c\n', sync_mirror._git(
+            self.mirror, 'log', '-1', '--format=', '--name-only',
+            '--grep', 'INT68-4'))
+
+    def test_a_fresh_mirror_starts_with_the_whole_half(self):
+        # Mirrored afresh from a revision past the first commit: the first
+        # replay brings every file the mirror lacks, so the ones after it
+        # change files that are there rather than add them whole.
+        self.DELIVERED = self.DELIVERED + ('drivers/mtk/e.c',)
+        self.write('drivers/mtk/e.c', 'int e;\n')
+        since = self.commit('e')
+        self.write('drivers/mtk/d.c', 'int d8;\n')
+        self.commit('[ALPS8] [INT68-8] mtk: d8\n')
+        self.write('drivers/mtk/e.c', 'int e8;\n')
+        self.commit('[ALPS9] [INT68-9] mtk: e8\n')
+        self.sync(since=since)
+        log = sync_mirror._git(self.mirror, 'log', '--reverse', '--format=%s',
+                               '--name-status').split('\n')
+        self.assertIn('A\tsrc/drivers/mtk/e.c', log)
+        last = sync_mirror._git(self.mirror, 'log', '-1', '--format=',
+                                '--name-status', '--grep', 'INT68-9')
+        self.assertEqual('M\tsrc/drivers/mtk/e.c\n', last)
+
     def test_a_mirror_that_does_not_match_is_an_error(self):
         self.sync()
         with open(os.path.join(self.delivery, 'src/extra.h'), 'w') as handle:

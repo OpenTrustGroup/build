@@ -31,6 +31,12 @@ in the revisions says which clang that was -- the prebuilt is downloaded, not
 committed -- so the CIPD stamp that pins it is recorded here.  Without it, a
 report of "the March libddk does not link any more" cannot be told apart from
 an ABI change, which is the one question ddk_version.py exists to answer.
+
+The record ships to MTK, and the names of our repositories say how our tree
+is laid out, which is not theirs to read.  So a repository is recorded by a
+number, not its name: garnet is 1 and zircon is 2 in every release, so two
+releases still compare, and any other repository takes the next number in
+the order of its name.  The commits stay: they are what identifies a build.
 """
 
 from __future__ import print_function
@@ -42,6 +48,10 @@ import subprocess
 
 FORMAT_VERSION = 1
 BUILD_INFO_FILE = 'BUILD_INFO.json'
+
+# What the record calls a repository.  Fixed, so the number names the same
+# repository in every release.
+ALIASES = (('garnet', '1'), ('zircon', '2'))
 
 
 def _git(repository, *arguments):
@@ -95,6 +105,26 @@ def describe(source_root, repositories):
             'committed_at': int(stamp) if stamp and stamp.isdigit() else 0,
         }
     return revisions
+
+
+def aliases_for(names):
+    """The number each repository is recorded under."""
+    fixed = dict(ALIASES)
+    given = dict((name, fixed[name]) for name in names if name in fixed)
+    following = len(ALIASES)
+    for name in sorted(name for name in names if name not in fixed):
+        following += 1
+        given[name] = str(following)
+    return given
+
+
+def repository_of(alias):
+    """The repository a recorded number stands for, where it is fixed;
+    a number past them names nothing on its own."""
+    for name, number in ALIASES:
+        if alias in (name, number):
+            return name
+    return None
 
 
 def toolchain_stamp(source_root):
@@ -152,7 +182,11 @@ def build_info(component, source_root, repositories, now=None):
         built = int(time.time())
         origin = 'clock'
 
-    dirty = sorted(name for name in revisions if revisions[name]['dirty'])
+    alias = aliases_for(revisions)
+    dirty = sorted(alias[name] for name in revisions
+                   if revisions[name]['dirty'])
+    revisions = dict((alias[name], entry)
+                     for name, entry in revisions.items())
     return {
         'format_version': FORMAT_VERSION,
         'component': component,

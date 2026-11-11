@@ -86,6 +86,7 @@ TRAILER = re.compile(r'^([A-Z][A-Za-z-]*): (.+)$')
 # The pipeline's own commits, which carry no CR of their own.
 GENERATED_SUBJECT = 'Release: what the build produces'
 STAMP_SUBJECT = re.compile(r'^Release (\d{8}-[0-9a-f]{12})$')
+IMPORT_SUBJECT = re.compile(r'\bddk: import \S+ \d{8}-[0-9a-f]{12}$')
 
 
 class DeployError(Exception):
@@ -236,6 +237,32 @@ def sources_held(repo, revision):
                                           revision)))
 
 
+def work_by_identity(repo, revision):
+    """Each replayed commit up to `revision`, by who wrote it, when, and
+    under what title: {(author mail, author time, subject): [sources]}.
+
+    A commit Gerrit rebases on merge, or a cherry-pick of it, is another
+    hash with the same author, author date and subject; the mirror keeps
+    all three.  So the same RD work is recognised under any hash, without
+    a garnet checkout to ask.
+    """
+    found = {}
+    if not revision:
+        return found
+    text = _git(repo, 'log', '--format=%ae%x01%at%x01%s%x01%B%x00',
+                revision)
+    for chunk in text.split('\x00'):
+        chunk = chunk.strip('\n')
+        if not chunk:
+            continue
+        mail, stamp, subject, message = chunk.split('\x01', 3)
+        sources = MIRRORED_FROM.findall(message)
+        if sources:
+            key = (mail.strip().lower(), stamp, subject.strip())
+            found.setdefault(key, []).extend(sources)
+    return found
+
+
 def garnet_revision_of(clone, base):
     """The garnet revision a libddk base was built from, from its record."""
     text = _git(clone, 'show', '%s:%s' % (base, BUILD_INFO_NAME),
@@ -246,7 +273,9 @@ def garnet_revision_of(clone, base):
         record = json.loads(text)
     except ValueError:
         return None
-    garnet = (record.get('revisions') or {}).get('garnet') or {}
+    # Recorded as 1 now; a base built before that still says garnet.
+    revisions = record.get('revisions') or {}
+    garnet = revisions.get('1') or revisions.get('garnet') or {}
     return garnet.get('commit') if isinstance(garnet, dict) else garnet
 
 
@@ -281,7 +310,8 @@ def series_for(entries, held, garnet, garnet_base, deployed=None):
     none -- imported whole -- holds what the delivery had when it stamped
     the base's release, if its history still has that stamp; failing that,
     whatever its garnet revision reaches, which the garnet checkout can
-    answer.  None known: None, and the caller imports.
+    answer if it has that revision.  None known: None, and the caller reads
+    the base's tree instead.
 
     A source the garnet revision does not reach may still be held: the same
     change, cherry-picked or pushed again under another title, is a
@@ -310,9 +340,10 @@ def series_for(entries, held, garnet, garnet_base, deployed=None):
                             garnet_base + '^{commit}'],
                            stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE) != 0:
-            _fail('the base was built from garnet %s, which the garnet '
-                  'checkout at %s does not have; fetch it and deploy again'
-                  % (garnet_base[:12], garnet))
+            # Built from a revision nobody pushed -- a release made on a
+            # local cherry-pick -- so no other checkout will ever have it.
+            # What the base's tree holds still says where it stands.
+            return None
         new = []
         for revision, message, source in rd:
             code = subprocess.call(['git', '-C', garnet, 'merge-base',
@@ -380,6 +411,37 @@ def same_patch_held(garnet, source, garnet_base):
     except DeployError:
         return False
     return text.strip().startswith('-')
+
+
+def _changed_paths(repo, revision):
+    parents = _git(repo, 'rev-list', '--parents', '-1', revision).split()[1:]
+    if parents:
+        text = _git(repo, 'diff', '--no-renames', '--name-only', '-z',
+                    parents[0], revision)
+    else:
+        text = _git(repo, 'ls-tree', '-r', '--name-only', '-z', revision)
+    return set(name for name in text.split('\x00') if name)
+
+
+def strays(delivery_repo, revision, garnet, source):
+    """The files a replayed commit changes that its garnet source never
+    touched, in the delivered layout.
+
+    A replay carries its source's change and nothing else.  One that changes
+    more was rendered from a tree that is not the change: a mirror replaying
+    history Gerrit rewrote, where a commit rebased ahead of another comes
+    back under its own title undoing that other one.  Nothing to say when
+    the garnet checkout does not have the source.
+    """
+    if not garnet or not source or subprocess.call(
+            ['git', '-C', garnet, 'cat-file', '-e', source + '^{commit}'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE) != 0:
+        return []
+    touched = _changed_paths(garnet, source)
+    # Delivered under the scope's directory, or what the rename made of it.
+    return sorted(path for path in _changed_paths(delivery_repo, revision)
+                  if path not in touched
+                  and path.split('/', 1)[-1] not in touched)
 
 
 def is_dirty(part_dir):
@@ -623,6 +685,138 @@ def _commit(clone, message, identity, author=None, date=None):
     return _git(clone, 'rev-parse', 'HEAD').strip()
 
 
+def source_known(source, local_sources, garnet):
+    """Whether this delivery was built from a tree that had `source`."""
+    if source in local_sources:
+        return True
+    if not garnet or subprocess.call(
+            ['git', '-C', garnet, 'cat-file', '-e', source + '^{commit}'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE) != 0:
+        return False
+    if subprocess.call(['git', '-C', garnet, 'merge-base', '--is-ancestor',
+                        source, 'HEAD'], stdout=subprocess.PIPE,
+                       stderr=subprocess.PIPE) == 0:
+        return True
+    return same_patch_held(garnet, source, 'HEAD')
+
+
+def foreign_commits(clone, tip, local_sources, garnet, local_work=()):
+    """The branch's commits carrying RD work this delivery does not have,
+    oldest first.
+
+    Somebody else deployed them, from a tree this delivery was not built
+    from; the trailer the mirror leaves names the source of each.  The walk
+    stops at the last whole import, which replaced everything before it.
+    A commit whose author, author date and subject this delivery also
+    replays is the same work under another hash, and not foreign.
+    """
+    found = []
+    text = _git(clone, 'log', '--first-parent',
+                '--format=%H%x01%ae%x01%at%x01%s%x01%B%x00', tip)
+    for chunk in text.split('\x00'):
+        chunk = chunk.strip('\n')
+        if not chunk:
+            continue
+        revision, mail, stamp, subject, message = chunk.split('\x01', 4)
+        sources = MIRRORED_FROM.findall(message)
+        if (mail.strip().lower(), stamp, subject.strip()) in local_work:
+            pass
+        elif any(not source_known(source, local_sources, garnet)
+                 for source in sources):
+            found.append(revision)
+        if IMPORT_SUBJECT.search(message.split('\n')[0]):
+            break
+    return list(reversed(found))
+
+
+def _tree(clone, revision):
+    entries = {}
+    for item in _git(clone, 'ls-tree', '-r', '-z', revision).split('\x00'):
+        if item:
+            meta, _, path = item.partition('\t')
+            mode, _, sha = meta.split(' ')
+            entries[path] = (mode, sha)
+    return entries
+
+
+def rebase_onto(clone, tip, known, own, identity, part):
+    """Moves the series from `known` onto `tip`.  Returns the paths where
+    the branch and the pipeline's own commits both changed a file and the
+    delivery's version was taken.
+
+    A release commit is what this build produced: its stamp and generated
+    files are the delivery's, whatever the branch had.  An RD commit that
+    does not apply is two people changing the same lines, which is theirs
+    to settle -- the rebase is abandoned and named.
+    """
+    name, _, mail = (identity or IDENTITY).partition(' <')
+    command = ['git', '-C', clone, '-c', 'user.name=%s' % name.strip(),
+               '-c', 'user.email=%s' % mail.rstrip('>').strip()]
+    environment = dict(os.environ, GIT_EDITOR='true')
+
+    def run(*arguments):
+        process = subprocess.Popen(command + list(arguments),
+                                   stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, env=environment)
+        out, _ = process.communicate()
+        return process.returncode, out.decode('utf-8', 'replace')
+
+    taken = []
+    code, out = run('rebase', '--empty=drop', '--onto', tip, known)
+    while code != 0:
+        stopped = _git(clone, 'rev-parse', '-q', '--verify', 'REBASE_HEAD',
+                       allow_failure=True).strip()
+        if not stopped:
+            run('rebase', '--abort')
+            _fail('%s: rebasing onto the branch failed: %s'
+                  % (part, out.strip().split('\n')[-1]))
+        conflicted = [path for path in _git(
+            clone, 'diff', '--name-only', '-z', '--diff-filter=U').split(
+                '\x00') if path]
+        if stopped not in own:
+            subject = _git(clone, 'log', '-1', '--format=%s', stopped).strip()
+            run('rebase', '--abort')
+            _fail('%s: "%s" does not apply on top of what the branch has '
+                  'since %s: both change %s' % (part, subject, known[:12],
+                                                 ', '.join(conflicted[:5])))
+        for path in conflicted:
+            if subprocess.call(['git', '-C', clone, 'cat-file', '-e',
+                                '%s:%s' % (stopped, path)],
+                               stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE) == 0:
+                _git(clone, 'checkout', stopped, '--', path)
+            else:
+                _git(clone, 'rm', '-q', '-f', '--', path)
+            taken.append(path)
+        code, out = run('rebase', '--continue')
+    return sorted(set(taken))
+
+
+def merged_differently(clone, known, tip, ours, final, taken):
+    """Paths whose result is not what a merge of the two sides gives.
+
+    The delivery's change wins where only it changed a file, the branch's
+    where only the branch did, the delivery's where both did and the
+    conflict was taken; two changes git merged without conflict stand.
+    """
+    base, theirs = _tree(clone, known), _tree(clone, tip)
+    mine, result = _tree(clone, ours), _tree(clone, final)
+    taken = set(taken)
+    wrong = []
+    for path in sorted(set(base) | set(theirs) | set(mine) | set(result)):
+        was, branch, delivery = (base.get(path), theirs.get(path),
+                                 mine.get(path))
+        if delivery == was:
+            expected = branch
+        elif branch == was or branch == delivery or path in taken:
+            expected = delivery
+        else:
+            continue
+        if result.get(path) != expected:
+            wrong.append(path)
+    return wrong
+
+
 def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
                 identity, push, patches_out, garnet=None, context=None):
     """Brings the project up to the delivered part.  Returns a report.
@@ -630,6 +824,9 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
     `context` is shared across the parts of one deployment: libddk goes
     first and leaves the garnet revision its base was built from, which is
     what a half imported whole at the same release holds.
+
+    An RD commit goes up with the message it has: whether that is in the
+    review's format is Commit-Check's to say, not this.
     """
     context = context if context is not None else {}
     report = {'part': part, 'project': project, 'release': read_release(
@@ -650,6 +847,7 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
         _git(clone, 'init', '-q')
     else:
         _git(clone, 'am', '--abort', allow_failure=True)
+        _git(clone, 'rebase', '--abort', allow_failure=True)
         _git(clone, 'reset', '-q', '--hard')
         _git(clone, 'clean', '-qfdx')
 
@@ -664,6 +862,24 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
         base_label = 'change %d (%s)' % (tip['number'], tip['subject'][:40])
     report['base'] = base
     report['base_label'] = base_label
+
+    # Work out the series on the newest commit of the branch whose RD work
+    # this delivery was built from, then rebase it onto the branch: changes
+    # deployed from somebody else's tree since then are merged with, not
+    # overwritten by a tree that never had them.
+    delivery_repo = part_dir if os.path.isdir(os.path.join(part_dir,
+                                                           GIT_DIR)) else None
+    entries = rd_commits(delivery_repo) if delivery_repo else []
+    tip = base
+    local_work = set(work_by_identity(delivery_repo, 'HEAD')) \
+        if entries else set()
+    foreign = foreign_commits(clone, tip, set(e[2] for e in entries if e[2]),
+                              garnet, local_work)
+    if foreign:
+        base = _git(clone, 'rev-parse', foreign[0] + '^1').strip()
+        report['known_base'] = base
+        report['foreign'] = [_git(clone, 'log', '-1', '--format=%h %s',
+                                  revision).strip() for revision in foreign]
     _git(clone, 'checkout', '-q', '--detach', base)
 
     # What the base already is.
@@ -686,13 +902,19 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
         report['mode'] = 'up to date'
         return report
 
-    delivery_repo = part_dir if os.path.isdir(os.path.join(part_dir,
-                                                           GIT_DIR)) else None
-    entries = rd_commits(delivery_repo) if delivery_repo else []
     history = [message for _, message, _ in entries]
+    own = set()
 
     # What the base holds of the RD's work, and so what is new.
     held = sources_held(clone, base)
+    # And what it holds under other hashes: the commit Gerrit rebased on
+    # merge, the cherry-pick somebody deployed from.  Without this, the
+    # same work replayed under its merged hash goes up again.
+    if entries:
+        theirs = set(work_by_identity(clone, base))
+        for key, sources in work_by_identity(delivery_repo, 'HEAD').items():
+            if key in theirs:
+                held.update(sources)
     garnet_base = context.get('garnet_base') \
         if context.get('deployed') == deployed else None
     series = series_for(entries, held, garnet, garnet_base, deployed) \
@@ -714,10 +936,16 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
         ids = ids_for_own_commits([m for _, m, _ in series], history) \
             or context.get('ids')
         for revision, message, source in series:
-            parsed = parse_message(message)
-            if not (parsed['cr'] and parsed['ones']):
-                _fail('%s: commit %s is not in the review\'s format: %r'
-                      % (part, revision[:12], parsed['subject']))
+            stray = strays(delivery_repo, revision, garnet, source)
+            if stray:
+                _fail('%s: "%s" changes %s, which %s never touched: the '
+                      'mirror replayed a history that was rewritten since '
+                      'it last ran, and this commit would undo other work.  '
+                      'The mirror is seeded from the last release, so the '
+                      'replay stays in it: move %s aside and make the '
+                      'release again, which mirrors afresh'
+                      % (part, message.split('\n')[0], ', '.join(stray[:5]),
+                         source[:12], os.path.join(part_dir, GIT_DIR)))
             patch = _git(delivery_repo, 'format-patch', '-1', '--stdout',
                          '--no-signature', '--zero-commit', revision)
             _git(clone, 'am', '-3', '-q', '--keep-non-patch',
@@ -748,7 +976,7 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
                 release_commit_message(part, release, deployed, differences,
                                        ids, len(series), identity),
                 change_id_for(project, 'release %s' % release))
-            _commit(clone, message, identity)
+            own.add(_commit(clone, message, identity))
             report['commits'].append({'source': None,
                                       'subject': message.split('\n')[0],
                                       'author': identity})
@@ -766,7 +994,7 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
             message = with_change_id(
                 removal_message(part, deployed, len(there), ids, identity),
                 change_id_for(project, 'remove before %s' % release))
-            _commit(clone, message, identity)
+            own.add(_commit(clone, message, identity))
             report['commits'].append({'source': None,
                                       'subject': message.split('\n')[0],
                                       'author': identity})
@@ -777,7 +1005,7 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
             import_message(part, release, deployed, differences, ids,
                            identity),
             change_id_for(project, 'import %s' % release))
-        _commit(clone, message, identity)
+        own.add(_commit(clone, message, identity))
         report['commits'].append({'source': None,
                                   'subject': message.split('\n')[0],
                                   'author': identity})
@@ -789,6 +1017,23 @@ def deploy_part(part, part_dir, project, gerrit, branch, topic, work,
               '%d removed, %d changed, e.g. %s'
               % (part, len(added), len(removed), len(changed),
                  ', '.join((added + removed + changed)[:5])))
+
+    if base != tip:
+        ours = _git(clone, 'rev-parse', 'HEAD').strip()
+        report['taken'] = rebase_onto(clone, tip, base, own, identity, part)
+        unexpected = merged_differently(clone, base, tip, ours, 'HEAD',
+                                        report['taken'])
+        if unexpected:
+            _fail('%s: after rebasing onto the branch, the tree is neither '
+                  'this delivery nor what the branch had, e.g. %s'
+                  % (part, ', '.join(unexpected[:5])))
+        # A commit the branch already had by the same patch is dropped by
+        # the rebase; what is reported is what goes up.
+        landed = set(_git(clone, 'log', '--format=%s', '%s..HEAD' % tip)
+                     .splitlines())
+        report['commits'] = [c for c in report['commits']
+                             if c['subject'] in landed]
+        base = tip
 
     if patches_out:
         into = os.path.join(patches_out, part)
@@ -868,6 +1113,16 @@ def print_summary(reports, deploy, pushed, out):
         print('  %-8s  %-22s  %s' % (report['part'],
                                      report['deployed'] or '-',
                                      status_of(report)))
+        if report.get('foreign'):
+            print('  %-8s  %-22s  rebased over %d change(s) this build does '
+                  'not have: %s' % ('', '', len(report['foreign']),
+                                    '; '.join(report['foreign'])))
+        if report.get('taken'):
+            print('  %-8s  %-22s  both sides changed %d file(s), took this '
+                  'build\'s: %s' % ('', '', len(report['taken']),
+                                     ', '.join(report['taken'][:5])
+                                     + (' ...' if len(report['taken']) > 5
+                                        else '')))
         if report['urls']:
             urls = report['urls']
             span = urls[0] if len(urls) == 1 else '%s .. %s' % (
@@ -926,6 +1181,9 @@ def main():
                              'patches are written to --out and nothing '
                              'leaves this machine.')
     args = parser.parse_args()
+    if args.out:
+        # git writes the patches from inside the clone.
+        args.out = os.path.abspath(args.out)
 
     try:
         layout, deploy = read_policy(args.policy)
