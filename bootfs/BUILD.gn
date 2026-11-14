@@ -17,6 +17,10 @@ declare_args() {
   # Build the TEE's services: the secure manager's TSM server and the
   # signed board license. A system without a TEE (NORA) turns this off.
   nebula_tee_services = true
+
+  # The directory a board's kernel command line is under, as
+  # third_party/<board>/<product>/cmdline.txt. NORA keeps its own.
+  bootfs_cmdline_vendor = "//vendor/grt"
 }
 
 # Mark as testonly to be able to depend on //build/gn:* targets.
@@ -68,7 +72,7 @@ template("bootdata_fs") {
   bootdata_cmdline(tgt_cmdline_plat) {
     visibility = [ "//build/*" ]
     inputs = [
-      "//vendor/grt/third_party/${invoker.target_name}/${invoker.product}/cmdline.txt",
+      "${bootfs_cmdline_vendor}/third_party/${invoker.target_name}/${invoker.product}/cmdline.txt",
     ]
   }
 
