@@ -11,4 +11,14 @@ declare_args() {
   # of another project that runs the same tests (NORA-dev's QEMU venus-hee)
   # sets this.
   otg_verification_venue = zircon_project == "venus-ci"
+
+  # The zircon this tree builds is NORA's: Open Trust Group's 2018 zircon,
+  # which keeps Nebula's interface for C at compile time
+  # (<zircon/syscalls/nebula.h>) but not in every binary detail. Rust code
+  # reaches the kernel directly, through the zircon shim crates and
+  # std_runtime; with this set, every Fuchsia Rust compile gets
+  # --cfg zircon_nora, under which they take NORA's object type numbers,
+  # exception and policy values, zx_vmar_map argument order and
+  # zx_info_process_t.
+  zircon_nora = false
 }

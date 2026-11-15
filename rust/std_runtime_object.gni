@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//build/config/rust/rust_coverage.gni")
+import("//build/otg/config.gni")
 import("//build/rust/modern_toolchain.gni")
 
 # Compiles the std_runtime bridge to a bare Fuchsia-target object file, linked
@@ -99,6 +100,12 @@ template("std_runtime_object") {
     # it to rustc rather than treating it as a trailing positional argument.
     if (rust_coverage) {
       args += [ "--rustflag=--cfg=rust_coverage" ]
+    }
+
+    # NORA's zircon, as //build/config/rust:target gives every other Fuchsia
+    # rust compile (//build/otg/config.gni).
+    if (zircon_nora) {
+      args += [ "--rustflag=--cfg=zircon_nora" ]
     }
 
     args += [
