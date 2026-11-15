@@ -4,6 +4,7 @@
 
 # GoldenRiverTek specific configs
 #import("//build/grt/config.gni")
+import("//build/otg/config.gni")
 
 #import("//build/config/clang/clang.gni")
 
@@ -188,8 +189,8 @@ template("finalize_manifests_template") {
           [ "--manifest=" + rebase_path(package_manifest, root_build_dir) ]
     }
 
-    # Only the venus-ci verification venue builds Fxfs.
-    if (zircon_project == "venus-ci") {
+    # Only the verification venue builds Fxfs.
+    if (otg_verification_venue) {
       deps += [ "//build/gn:boot_fxfs.manifest" ]
       sources += [ fxfs_boot_manifest ]
       response_file_args +=
