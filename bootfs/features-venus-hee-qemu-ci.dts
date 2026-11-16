@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+// Copyright 2026 Open Trust Group. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// The feature set of NORA-dev's test image (nora/build.sh --ci) on the QEMU
+// virt board: venus-ci's, the OTG CI venue's. Its guest manager takes the CI
+// configuration and starts no SOS, so there is no SOS console to deliver and
+// no vmlog: the vmm would otherwise give every test guest a vmlog sink, and
+// only tbox has a vmlog region. The guests the tests start get the PCI
+// block, console, entropy and vsock devices.
+
+/dts-v1/;
+
+/ {
+  features {
+    pci_bus {
+      pci-virtio-block { };
+      virtio-console { };
+      virtio-rng { };
+      virtio-vsock { };
+    };
+  };
+};

@@ -18,6 +18,11 @@ declare_args() {
   # signed board license. A system without a TEE (NORA) turns this off.
   nebula_tee_services = true
 
+  # The /features devicetree of the QEMU combo image, in this directory;
+  # empty for features-${zircon_project}-qemu.dts. NORA-dev's test image
+  # names features-venus-hee-qemu-ci.dts.
+  qemu_features_dts = ""
+
   # The directory a board's kernel command line is under, as
   # third_party/<board>/<product>/cmdline.txt. NORA keeps its own.
   bootfs_cmdline_vendor = "//vendor/grt"
@@ -182,6 +187,9 @@ template("bootdata_plid") {
 # need `dtc`.
 if (zircon_project == "venus-hee") {
   features_dts = "features-${zircon_project}-qemu.dts"
+  if (qemu_features_dts != "") {
+    features_dts = qemu_features_dts
+  }
   features_dtb = "$root_out_dir/features-${zircon_project}-qemu.dtb"
 
   action("features_dtb") {
