@@ -215,7 +215,10 @@ DTS
 # "kernel" payload's base as the DTB's and enters 0x10000 above it; the dtb
 # payload is loaded after the kernel, over the pad. The table keeps venus-ci's
 # shape -- vmid 1 and vmid 0, no SOS -- since the tests launch by vmid and the
-# manager test expects that. The two configs go into patch.system, which
+# manager test expects that. As on QEMU, tbox2 runs tbox2_test.lua, the test
+# configuration with the federated-learning aggregator's identity disk in place
+# of the edge's, so the two guests hold different keys; venus-ci's system bootfs
+# carries it beside tbox_test.lua. The two configs go into patch.system, which
 # build-gz.sh packs before venus-ci's system bootfs, so they replace
 # venus-ci's copies of the same paths.
 cat > "${KIT}/${BSP_PROJECT}/guest_manager_ci.pb.txt" <<'PB'
@@ -232,7 +235,7 @@ guest_configs {
 guest_configs {
   vmid: 0,
   name: "tbox2",
-  default_cfg: "tbox_test.lua",
+  default_cfg: "tbox2_test.lua",
   bootloader: "tbox_board_bootloader.pb.txt",
   memory_path: "/reserved-memory//acrn_guest_memory_info/mem2",
   auto_start: false,
