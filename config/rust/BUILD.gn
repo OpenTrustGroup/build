@@ -93,11 +93,16 @@ config("panic_abort") {
 # provided by rustc's own profiler_builtins, so no extra runtime is linked here.
 config("coverage") {
   if (rust_coverage && current_os == "fuchsia") {
-    # The profile runtime still creates and publishes its counter VMO from a
-    # startup constructor, using modern zircon syscall ABIs, so std_runtime
-    # shims the one this kernel spells differently (_zx_vmo_create options) and
-    # renames each published VMO so per-process profiles do not collide; see
-    # std_runtime.rs.
+    # The profile runtime still creates, maps and publishes its counter VMO
+    # from a startup constructor, using modern zircon syscall ABIs, so
+    # std_runtime shims the ones the 2018-lineage zircons spell differently
+    # (_zx_vmo_create's options; on NORA's zircon, _zx_vmar_map's argument
+    # order) and renames each published VMO so per-process profiles do not
+    # collide; see std_runtime.rs. _zx_vmar_map is wrapped in every coverage
+    # build, passed through where the zircon takes the modern order: the
+    # shim's __real__zx_vmar_map declare is then compared by host.abi.zx_ir
+    # with each zircon's own vmar_map, and the gate, which reads this file's
+    # --wrap flags as written, models the link as it is.
     #
     # Fuchsia is the one target LLVM turns runtime counter relocation on for by
     # default, which is what upstream's continuous mode relies on: the live
@@ -112,6 +117,7 @@ config("coverage") {
       "-Cinstrument-coverage",
       "-Cllvm-args=-runtime-counter-relocation=false",
       "-Clink-arg=-Wl,--wrap=_zx_vmo_create",
+      "-Clink-arg=-Wl,--wrap=_zx_vmar_map",
       "-Clink-arg=-Wl,--wrap=__sanitizer_publish_data",
     ]
   }

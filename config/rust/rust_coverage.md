@@ -47,8 +47,22 @@ does. Coverage is assembled from four pieces instead:
    `std_runtime` also shims what the runtime's startup constructor needs from
    this kernel: `_zx_vmo_create` drops the `ZX_VMO_RESIZABLE` option the 2018
    kernel rejects, and the `__sanitizer_publish_data` wrapper renames each
-   published VMO so per-process profiles do not collide. Both are wired with
-   `-Wl,--wrap` from `//build/config/rust:coverage`.
+   published VMO so per-process profiles do not collide. `_zx_vmar_map`
+   passes through on Nebula's zircon and, on NORA's (`zircon_nora`), moves
+   the flags from second to after the length, the order that kernel takes;
+   there it refuses any option but `ZX_VM_PERM_READ | ZX_VM_PERM_WRITE` with
+   `ZX_ERR_INVALID_ARGS`, so a runtime that starts passing another flag
+   shows as `LLVM Profile: failed to map the VMO: ZX_ERR_INVALID_ARGS` and
+   no profile. All are wired with `-Wl,--wrap` from
+   `//build/config/rust:coverage`.
+
+   `--wrap` applies to the whole link. On NORA's zircon, C and C++ built
+   against `<zircon/syscalls/nebula.h>` or the legacy zx library already call
+   `_zx_vmar_map` in that kernel's order, so a Rust test that links such an
+   object (through `non_rust_deps`) would have those maps reordered a second
+   time in a coverage build, and they would fail (`ZX_ERR_BAD_HANDLE`, or
+   `ZX_ERR_INVALID_ARGS` when the offset is not 0). No Rust test links one
+   today.
 
    A test that aborts without running its `atexit` handlers leaves no profile.
    Upstream's continuous mode does survive that; this does not.
