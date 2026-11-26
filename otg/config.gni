@@ -2,16 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
-import("//build/grt/config.gni")  # zircon_project
-
 declare_args() {
-  # Build the parts only the OTG verification venue carries: Fxfs as
-  # /boot/bin/fxfs, the guest test utilities' romfs in the sos package and
-  # the littlefs server's fast read path. venus-ci is that venue; a build
-  # of another project that runs the same tests (NORA-dev's QEMU venus-hee)
-  # sets this.
-  otg_verification_venue = zircon_project == "venus-ci"
-
   # The zircon this tree builds is NORA's: Open Trust Group's 2018 zircon,
   # which keeps Nebula's interface for C at compile time
   # (<zircon/syscalls/nebula.h>) but not in every binary detail. Rust code
