@@ -4,8 +4,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// The feature set of NORA-dev's test image (nora/build.sh --ci) on the QEMU
-// virt board: venus-ci's, the OTG CI venue's. Its guest manager takes the CI
+// The feature set of venus-ci, the OTG CI venue, on the QEMU virt board
+// (NORA-dev's test image, nora/build.sh --ci). Its guest manager takes the CI
 // configuration and starts no SOS, so there is no SOS console to deliver and
 // no vmlog: the vmm would otherwise give every test guest a vmlog sink, and
 // only tbox has a vmlog region. The guests the tests start get the PCI

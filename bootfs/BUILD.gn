@@ -18,11 +18,6 @@ declare_args() {
   # signed board license. A system without a TEE (NORA) turns this off.
   nebula_tee_services = true
 
-  # The /features devicetree of the QEMU combo image, in this directory;
-  # empty for features-${zircon_project}-qemu.dts. NORA-dev's test image
-  # names features-venus-hee-qemu-ci.dts.
-  qemu_features_dts = ""
-
   # The directory a board's kernel command line is under, as
   # third_party/<board>/<product>/cmdline.txt. NORA keeps its own.
   bootfs_cmdline_vendor = "//vendor/grt"
@@ -179,17 +174,15 @@ template("bootdata_plid") {
   }
 }
 
-# The /features devicetree of venus-hee on the QEMU board.  Only the QEMU
-# combo image (makecombo("qemu"), bootdata-combo-qemu-virt) gets a
-# BOOTDATA_DEVICETREE item; the bootdata-fs images of real boards carry
-# none, so the `features` library keeps its all-disabled default there.
-# Both targets are defined inside the gate so that other projects do not
-# need `dtc`.
-if (zircon_project == "venus-hee") {
+# The /features devicetree of venus-hee, and of venus-ci, the OTG
+# verification venue, on the QEMU board.  Only the QEMU combo image
+# (makecombo("qemu"), bootdata-combo-qemu-virt) gets a BOOTDATA_DEVICETREE
+# item; the bootdata-fs images of real boards carry none, so the `features`
+# library keeps its all-disabled default there.  Both targets are defined
+# inside the gate so that other projects do not need `dtc`.
+qemu_features = zircon_project == "venus-hee" || zircon_project == "venus-ci"
+if (qemu_features) {
   features_dts = "features-${zircon_project}-qemu.dts"
-  if (qemu_features_dts != "") {
-    features_dts = qemu_features_dts
-  }
   features_dtb = "$root_out_dir/features-${zircon_project}-qemu.dtb"
 
   action("features_dtb") {
@@ -218,7 +211,7 @@ if (zircon_project == "venus-hee") {
 template("bootdata_combo") {
   suffix_dbg = "-" + target_name + "-${invoker.product}"
   suffix_rel = "-" + target_name + "-${invoker.product}-rel"
-  with_features = zircon_project == "venus-hee" && target_name == "qemu"
+  with_features = qemu_features && target_name == "qemu"
 
   bootdata("bootdata-combo" + suffix_dbg) {
     deps = [
