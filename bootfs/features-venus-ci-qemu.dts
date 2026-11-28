@@ -9,12 +9,17 @@
 // configuration and starts no SOS, so there is no SOS console to deliver and
 // no vmlog: the vmm would otherwise give every test guest a vmlog sink, and
 // only tbox has a vmlog region. The guests the tests start get the PCI
-// block, console, entropy and vsock devices.
+// block, console, entropy and vsock devices. wdt-sink as venus-hee on QEMU
+// has it (its managed software watchdog): without it, sysmgr takes a
+// failed guest manager for a board's and asks the watchdog, which QEMU
+// does not have, to reset the platform, and keeps the guest manager down
+// until then, instead of restarting it.
 
 /dts-v1/;
 
 / {
   features {
+    wdt-sink { };
     pci_bus {
       pci-virtio-block { };
       virtio-console { };
