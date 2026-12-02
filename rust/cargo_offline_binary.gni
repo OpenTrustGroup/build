@@ -36,6 +36,14 @@ import("//build/rust/modern_toolchain.gni")
 #   cargo_env (optional)
 #     "KEY=VALUE" strings set in Cargo's environment.
 #
+#   rustflags (optional)
+#     Further rustc flags for the target, after the link flags above, such as
+#     the C libraries a -sys crate leaves its user to link.
+#
+#   inputs (optional)
+#     Further files whose change rebuilds the binary, such as C libraries it
+#     links.
+#
 #   deps, testonly, visibility
 template("cargo_offline_binary") {
   assert(defined(invoker.manifest), "manifest is required")
@@ -56,8 +64,13 @@ template("cargo_offline_binary") {
                              "testonly",
                              "visibility",
                            ])
+    if (defined(invoker.inputs)) {
+      inputs = invoker.inputs
+    } else {
+      inputs = []
+    }
     script = "//build/rust/cargo_offline_build.py"
-    inputs = [
+    inputs += [
       invoker.manifest,
       get_path_info(invoker.manifest, "dir") + "/Cargo.lock",
     ]
@@ -98,6 +111,11 @@ template("cargo_offline_binary") {
       "--rustflag=-Clink-arg=-fuse-ld=lld",
       "--rustflag=-Clink-arg=-Wl,--allow-multiple-definition",
     ]
+    if (defined(invoker.rustflags)) {
+      foreach(flag, invoker.rustflags) {
+        args += [ "--rustflag=$flag" ]
+      }
+    }
     if (defined(invoker.cargo_env)) {
       foreach(item, invoker.cargo_env) {
         args += [ "--env=$item" ]
