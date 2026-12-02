@@ -61,6 +61,11 @@ filegroup(
 )
 
 filegroup(
+    name = "guest_test_rdinit",
+    srcs = ["rootfs/guest_test_rdinit"],
+)
+
+filegroup(
     name = "guest_test_console",
     srcs = ["rootfs/guest_test_console"],
 )

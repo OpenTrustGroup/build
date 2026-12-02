@@ -123,6 +123,7 @@ genrule(
         "@scripts//:guest_test_inittab",
         "@scripts//:guest_test_console",
         "@scripts//:guest_test_mount",
+        "@scripts//:guest_test_rdinit",
         "@hee//:all",
         "@hee//:ROOT",
         "@fuchsia_out//:all",
@@ -250,6 +251,7 @@ dir /test_utils 755 0 0
 file /etc/inittab.guest_test $$(realpath $(location @scripts//:guest_test_inittab)) 644 0 0
 file /bin/guest_test_console $$(realpath $(location @scripts//:guest_test_console)) 755 0 0
 file /bin/mount_test_utils $$(realpath $(location @scripts//:guest_test_mount)) 755 0 0
+file /bin/guest_test_rdinit $$(realpath $(location @scripts//:guest_test_rdinit)) 755 0 0
 # filelist-tee-common /end
 EOF
 
