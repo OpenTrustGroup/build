@@ -214,17 +214,21 @@ DTS
 # matches this build. The pad is there because the linux protocol takes the
 # "kernel" payload's base as the DTB's and enters 0x10000 above it; the dtb
 # payload is loaded after the kernel, over the pad. The table keeps venus-ci's
-# shape -- vmid 1 and vmid 0, no SOS -- since the tests launch by vmid and the
-# manager test expects that. As on QEMU, tbox2 runs tbox2_test.lua, the test
-# configuration with the federated-learning aggregator's identity disk in place
-# of the edge's, so the two guests hold different keys; venus-ci's system bootfs
-# carries it beside tbox_test.lua. The two configs go into patch.system, which
+# shape -- tbox at vmid -1, tbox2 at vmid 0, no SOS -- since the tests launch
+# by vmid and the manager test expects that (garnet's guest_manager_ci.pb.txt
+# says why tbox takes the SOS slot: the crosvm tests). The SOS-slot guest
+# needs wdt-sink, which the board dts already enables (&feat_wdt_sink), so it
+# gets the managed software watchdog rather than the board's. As on QEMU,
+# tbox2 runs tbox2_test.lua, the test configuration with the
+# federated-learning aggregator's identity disk in place of the edge's, so the
+# two guests hold different keys; venus-ci's system bootfs carries it beside
+# tbox_test.lua. The two configs go into patch.system, which
 # build-gz.sh packs before venus-ci's system bootfs, so they replace
 # venus-ci's copies of the same paths.
 cat > "${KIT}/${BSP_PROJECT}/guest_manager_ci.pb.txt" <<'PB'
 # venus-ci guest table for the MT8668 board (make-gz-ci.sh).
 guest_configs {
-  vmid: 1,
+  vmid: -1,
   name: "tbox",
   default_cfg: "tbox_test.lua",
   bootloader: "tbox_board_bootloader.pb.txt",
