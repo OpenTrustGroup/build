@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/config/clang/clang.gni")
 import("//build/config/sysroot.gni")
 
 config("compiler") {
@@ -23,11 +24,25 @@ config("compiler") {
   ]
   libs = [ "pthread" ]  # libc++ depends on pthreads
   lib_dirs = [ rebase_path("//buildtools/${host_platform}/clang/lib") ]
-  configs = [ ":sysroot" ]
+  configs = [
+    ":sysroot",
+    ":target",
+  ]
 }
 
 config("sysroot") {
   cflags = [ "--sysroot=$sysroot" ]
   ldflags = cflags
   asmflags = cflags
+}
+
+# The target the compiler builds for, as upstream Fuchsia's
+# build/config/linux:target gives every Linux toolchain. Without it clang
+# builds for the host: a C object of the linux_arm64 guest toolchain came out
+# x86-64, against the aarch64 sysroot. (Rust in that toolchain passes its own
+# --target, from //build/config/rust:linux_bin_link.)
+config("target") {
+  cflags = [ "--target=$clang_target" ]
+  asmflags = cflags
+  ldflags = cflags
 }
