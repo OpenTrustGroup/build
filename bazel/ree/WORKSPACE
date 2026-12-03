@@ -24,14 +24,14 @@ new_local_repository(
 new_local_repository(
     name = "gcc",
     build_file = "//:gcc.BUILD",
-    path = "../../prebuilts/gcc-linaro-7.5.0-2019.12",
+    path = "../../prebuilts/arm-gnu-toolchain-12.2.rel1",
 )
 
 nbl_wrap_toolchain(
     name = "aarch64-linux-clang7",
     compiler = "@clang//:BUILD.bazel",
     sysroot = "@gcc//:BUILD.bazel",
-    target = "aarch64-linux-gnu",
+    target = "aarch64-none-linux-gnu",
 )
 
 # GCC configuration for reference

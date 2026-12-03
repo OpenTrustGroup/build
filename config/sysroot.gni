@@ -6,16 +6,17 @@ declare_args() {
   # The absolute path of the sysroot that is used with the target toolchain.
   target_sysroot = ""
 
-  # The sysroot a guest-linux target toolchain links against. This tracks
-  # LINARO_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config, which is the same
+  # The sysroot a guest-linux target toolchain links against: the glibc
+  # (2.36) of the Arm GNU Toolchain. This tracks
+  # ARM_GNU_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config, which is the same
   # sysroot //scripts/devshell/bazel-ree hands clang for the REE cross build.
-  guest_linux_sysroot = "//prebuilts/gcc-linaro-7.5.0-2019.12/aarch64-linux-gnu/libc"
+  guest_linux_sysroot =
+      "//prebuilts/arm-gnu-toolchain-12.2.rel1/aarch64-none-linux-gnu/libc"
 
   # The directory holding libgcc and libgcc_eh for a guest-linux target
   # toolchain. Like guest_linux_sysroot, this tracks
-  # LINARO_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config.
-  guest_linux_libgcc_dir =
-      "//prebuilts/gcc-linaro-7.5.0-2019.12/lib/gcc/aarch64-linux-gnu/7.5.0"
+  # ARM_GNU_AARCH64_TOOLCHAIN_HOME in //.prebuilts_config.
+  guest_linux_libgcc_dir = "//prebuilts/arm-gnu-toolchain-12.2.rel1/lib/gcc/aarch64-none-linux-gnu/12.2.1"
 }
 
 if (current_os == target_os && target_sysroot != "") {

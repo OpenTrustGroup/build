@@ -66,9 +66,9 @@ genrule(
     export ROOTFS_SRC=$$(dirname $$(realpath $(location @gen_rootfs//:ROOT)))
     export ROOTFS_BUILDROOT=$$(realpath $(@D))
     if [[ -n "$${CCACHE_DIR}" ]] && [[ -d "$${CCACHE_DIR}" ]]; then
-      export CROSS_COMPILE="$$(which ccache) $${GCC_TOOLCHAIN_PREFIX}/aarch64-linux-gnu-"
+      export CROSS_COMPILE="$$(which ccache) $${GCC_TOOLCHAIN_PREFIX}/$${GCC_TOOLCHAIN_TRIPLE}-"
     else
-      export CROSS_COMPILE="$${GCC_TOOLCHAIN_PREFIX}/aarch64-linux-gnu-"
+      export CROSS_COMPILE="$${GCC_TOOLCHAIN_PREFIX}/$${GCC_TOOLCHAIN_TRIPLE}-"
     fi
     echo "CROSS_COMPILE: $${CROSS_COMPILE}"
 

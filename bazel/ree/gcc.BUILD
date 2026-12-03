@@ -6,6 +6,6 @@ filegroup(
 
 filegroup(
     name = "libstdc++.so",
-    srcs = ["aarch64-linux-gnu/libc/lib/libstdc++.so.6.0.24"],
+    srcs = ["aarch64-none-linux-gnu/lib64/libstdc++.so.6.0.30"],
     visibility = ["//visibility:public"],
 )

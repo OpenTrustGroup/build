@@ -40,9 +40,9 @@ def build_linux_image(version):
         ARM64_CFG=arch/arm64/configs/defconfig
         LINUX_OUT=$$(realpath $(BINDIR)/linux_{})
         if [[ -n "$${{CCACHE_DIR}}" ]] && [[ -d "$${{CCACHE_DIR}}" ]]; then
-          CROSS_COMPILE="$$(which ccache) $${{GCC_TOOLCHAIN_PREFIX}}/aarch64-linux-gnu-"
+          CROSS_COMPILE="$$(which ccache) $${{GCC_TOOLCHAIN_PREFIX}}/$${{GCC_TOOLCHAIN_TRIPLE}}-"
         else
-          CROSS_COMPILE="$${{GCC_TOOLCHAIN_PREFIX}}/aarch64-linux-gnu-"
+          CROSS_COMPILE="$${{GCC_TOOLCHAIN_PREFIX}}/$${{GCC_TOOLCHAIN_TRIPLE}}-"
         fi
         echo "CROSS_COMPILE: $${{CROSS_COMPILE}}"
 

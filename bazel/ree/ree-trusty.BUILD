@@ -178,14 +178,16 @@ genrule(
     outdir="$$(dirname $${dstdir})/build-dropbear"
     logfile="$$(dirname $${dstdir})/build-dropbear.log"
 
-    export CROSS_COMPILE=$${GCC_TOOLCHAIN_PREFIX}/aarch64-linux-gnu-
+    export CROSS_COMPILE=$${GCC_TOOLCHAIN_PREFIX}/$${GCC_TOOLCHAIN_TRIPLE}-
 
+    # (from scratch: make would keep objects of another compiler)
+    rm -rf "$${outdir}"
     mkdir -p "$${outdir}"
     pushd "$${outdir}" > /dev/null
 
     $${srcdir}/configure \
       --prefix="$${dstdir}" \
-      --host=aarch64-linux-gnu \
+      --host=$${GCC_TOOLCHAIN_TRIPLE} \
       --disable-zlib \
       --disable-lastlog \
       --disable-syslog \
@@ -212,16 +214,16 @@ genrule(
     dstdir="$$(realpath $@)"
     logfile="$${dstdir}/build-socat.log"
 
-    export CC=$${GCC_TOOLCHAIN_PREFIX}/aarch64-linux-gnu-gcc
+    export CC=$${GCC_TOOLCHAIN_PREFIX}/$${GCC_TOOLCHAIN_TRIPLE}-gcc
     export CFLAGS="-I$${srcdir}"
-    export LD=$${GCC_TOOLCHAIN_PREFIX}/aarch64-linux-gnu-ld
+    export LD=$${GCC_TOOLCHAIN_PREFIX}/$${GCC_TOOLCHAIN_TRIPLE}-ld
 
     mkdir -p "$${dstdir}"
     pushd "$${dstdir}" > /dev/null
 
     $${srcdir}/configure \
       --prefix="$${dstdir}" \
-      --host=aarch64-linux-gnu \
+      --host=$${GCC_TOOLCHAIN_TRIPLE} \
       > "$${logfile}"
 
     ln -s $${srcdir}/procan.c procan.c
@@ -244,14 +246,16 @@ genrule(
     outdir="$$(dirname $${dstdir})/build-iperf3"
     logfile="$$(dirname $${dstdir})/build-iperf3.log"
 
-    export CROSS_COMPILE=$${GCC_TOOLCHAIN_PREFIX}/aarch64-linux-gnu-
+    export CROSS_COMPILE=$${GCC_TOOLCHAIN_PREFIX}/$${GCC_TOOLCHAIN_TRIPLE}-
 
+    # (from scratch: make would keep objects of another compiler)
+    rm -rf "$${outdir}"
     mkdir -p "$${outdir}"
     pushd "$${outdir}" > /dev/null
 
     $${srcdir}/configure \
       --prefix="$${dstdir}" \
-      --host=aarch64-linux-gnu \
+      --host=$${GCC_TOOLCHAIN_TRIPLE} \
       --with-openssl=no \
       > "$${logfile}"
 

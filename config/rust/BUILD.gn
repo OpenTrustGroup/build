@@ -175,7 +175,7 @@ config("linux_bin_link") {
       "-Clink-arg=--sysroot=$sysroot",
 
       # The aarch64-unknown-linux-gnu target links the GCC unwinder, and the
-      # Linaro toolchain keeps libgcc and libgcc_eh outside the sysroot.
+      # GCC toolchain keeps libgcc and libgcc_eh outside the sysroot.
       "-Clink-arg=-L$_libgcc_dir",
       "-Clink-arg=-fuse-ld=lld",
       "-Clink-arg=-Wl,--allow-multiple-definition",
