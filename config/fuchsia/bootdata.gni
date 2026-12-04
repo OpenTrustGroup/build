@@ -97,6 +97,12 @@ template("bootdata") {
     ]
 
     args = output_args + target_args + rebase_path(inputs, root_build_dir)
+
+    # mkbootfs reads the header but its depfile does not name it: list it
+    # for ninja, after `args`, so that it is not also a BOOTDATA input.
+    if (defined(invoker.header) && invoker.header != "") {
+      inputs += [ invoker.header ]
+    }
   }
 }
 
